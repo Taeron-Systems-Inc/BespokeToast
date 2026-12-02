@@ -59,32 +59,39 @@ FAULT_CPU_HOT = 10
 # broken". Only these, or no reading at all, count as a tolerable miss.
 _MISSABLE_SENSOR_FAULTS = hal.FAULT_BUS | hal.FAULT_RANGE
 
-# Probe fault bits that are only believed once they persist.
+# Probe fault bits this firmware does not act on.
 #
 # The MCP9601 decides open and short per conversion from the voltage on its
 # VSENSE pin, and the band it calls normal is narrow: 10-19% of VDD, with
 # open circuit immediately above at 19-50% (MCP960X datasheet DS20005426,
 # Figure 1-2). The Adafruit 5165 fits Microchip's own reference divider --
-# RA 2.0 M, RB 2.49 M, RC 487 K -- which places VSENSE around 16.9% of VDD
-# with a probe connected, some two points under the threshold, and the
-# datasheet notes the feature is "characterized but not production tested".
+# RA 2.0 M, RB 2.49 M, RC 487 K -- which places VSENSE about two points
+# under that threshold, on a node whose source impedance is megohms.
+# Microchip mark the feature "characterized but not production tested".
 #
-# So the bits are not trustworthy one at a time, in either direction.
-# Measured at 4 Hz on this oven, probe connected and reading room
-# temperature, 816 conversions: the open bit set on 21.0% of them and the
-# short bit on 1.2% -- which cannot both be true -- and the longest unbroken
-# run of open was 2. With one probe lead out of the terminal block, 515
-# conversions: open 68.5%, short 43.1%, and unbroken runs of open as long as
-# 32. So a real open does not hold the bit either; it is run length, not
-# rate, that separates the two, and 2.0 s is four times the worst run a
-# working probe produced.
+# On this board it is not usable at all. Measured at 4 Hz with the probe
+# reading a steady 22.2-22.4 C and not one failed conversion in 1191
+# samples: a probe fault was asserted on 97.4% of them, and open and short
+# were set TOGETHER on 67.1%. A probe cannot be open and shorted in the same
+# instant, so the detector is not describing the probe. The longest unbroken
+# run was 95 conversions and the longest clean gap was 1, so there is no
+# persistence threshold that separates this from a real fault: the build
+# before this one tripped after 2.0 s and faulted the oven every few seconds
+# with a perfectly good probe.
 #
-# This is a backstop, not the main defence. The same disconnected probe put
-# 27% of its readings outside the plausible band, which the miss budget --
-# eight in sixty seconds -- turns into a trip in about eight seconds, and
-# the stall guard catches a probe that reads a steady room temperature
-# while the oven heats.
-_PERSISTENT_SENSOR_FAULTS = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
+# An earlier sample on the same hardware gave 21% open and 1.2% short with a
+# longest run of 2. No firmware changed in between. The VSENSE node is high
+# impedance enough that contact resistance at the terminal block moves it,
+# and that the same board reads temperature flawlessly through that same
+# connection is the point: the EMF path tolerates what the divider does not.
+#
+# So these bits are advisory. They never trip and they never cost a reading.
+# A probe that is really open is caught by what it does to the readings: a
+# disconnected probe put 27% of them outside the plausible band, which the
+# miss budget -- eight in sixty seconds -- turns into a trip in about eight
+# seconds, with the rate, stall and frozen guards behind that and
+# over-temperature above.
+_ADVISORY_SENSOR_FAULTS = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
 
 _FAULT_TEXT = {
     FAULT_OVER_TEMP: "over temperature",
@@ -108,7 +115,7 @@ class Limits(object):
                  "sensor_stale_s", "sensor_frozen_s", "start_min_c",
                  "start_max_c", "rate_window_s", "max_cpu_c",
                  "max_cooldown_s", "max_consecutive_misses",
-                 "miss_window_s", "max_misses_in_window", "probe_fault_s")
+                 "miss_window_s", "max_misses_in_window")
 
     def __init__(self, max_temp_c=260.0, max_rate_c_per_s=4.0,
                  max_enclosure_c=70.0, stall_window_s=15.0,
@@ -117,8 +124,7 @@ class Limits(object):
                  start_min_c=5.0, start_max_c=60.0,
                  rate_window_s=3.0, max_cpu_c=80.0,
                  max_cooldown_s=3600.0, max_consecutive_misses=3,
-                 miss_window_s=60.0, max_misses_in_window=8,
-                 probe_fault_s=2.0):
+                 miss_window_s=60.0, max_misses_in_window=8):
         self.max_temp_c = max_temp_c
         self.max_rate_c_per_s = max_rate_c_per_s
         self.max_enclosure_c = max_enclosure_c
@@ -174,12 +180,6 @@ class Limits(object):
         self.max_consecutive_misses = max_consecutive_misses
         self.miss_window_s = miss_window_s
         self.max_misses_in_window = max_misses_in_window
-        # How long the open or short bit must be set, with no clean reading
-        # in between, before the probe is believed broken. At 4 Hz this is
-        # eight consecutive conversions, against a longest observed run of
-        # two on a working probe and runs of up to 32 on a disconnected one.
-        # See _PERSISTENT_SENSOR_FAULTS for both measurements.
-        self.probe_fault_s = probe_fault_s
 
 
 class Fault(object):
@@ -216,8 +216,6 @@ class Supervisor(object):
         self._rate_history = []
         self._consecutive_misses = 0
         self._miss_times = []
-        self._probe_fault_since = None
-        self._probe_fault_bits = hal.FAULT_NONE
         self.blind = False
 
     # -- state -------------------------------------------------------------
@@ -249,8 +247,6 @@ class Supervisor(object):
         self._rate_history = []
         self._consecutive_misses = 0
         self._miss_times = []
-        self._probe_fault_since = None
-        self._probe_fault_bits = hal.FAULT_NONE
         self.blind = False
 
     def _trip(self, code, detail, t):
@@ -268,13 +264,12 @@ class Supervisor(object):
         """
         if reading is None or reading.hot is None:
             return Fault(FAULT_SENSOR_STALE, "no reading before start")
-        # A single open or short bit does not refuse a start: it is set on a
-        # fifth of conversions by a healthy probe, and refusing on one would
-        # turn START into a coin toss. A probe that is really open holds the
-        # bit, and update() latches on it within probe_fault_s of the run
-        # beginning -- before the relay has done anything much -- with the
-        # stall and frozen guards behind that.
-        if reading.faults & ~_PERSISTENT_SENSOR_FAULTS:
+        # The open and short bits do not refuse a start. A healthy probe
+        # sets them on nearly every conversion here, so refusing on them
+        # would refuse every start. A probe that is really open is caught by
+        # its readings once the run is under way, before the relay has done
+        # anything much. See _ADVISORY_SENSOR_FAULTS.
+        if reading.faults & ~_ADVISORY_SENSOR_FAULTS:
             return Fault(FAULT_SENSOR,
                          ", ".join(hal.describe_faults(reading.faults)))
         lim = self.limits
@@ -361,32 +356,28 @@ class Supervisor(object):
 
         lim = self.limits
 
-        # A definite probe fault trips at once. A failed read is a miss, and
-        # an open or short bit is believed only once it persists. No bit
-        # defined today reaches this branch; it is the default for any added
-        # later, which should trip until something says otherwise.
+        # A definite probe fault trips at once. A failed read is a miss,
+        # and the MCP9601's open and short bits are advisory. No bit defined
+        # today reaches this branch; it is the default for any added later,
+        # which should trip until something says otherwise.
         if reading is not None and reading.faults & ~(
-                _MISSABLE_SENSOR_FAULTS | _PERSISTENT_SENSOR_FAULTS):
+                _MISSABLE_SENSOR_FAULTS | _ADVISORY_SENSOR_FAULTS):
             return self._trip(
                 FAULT_SENSOR,
                 ", ".join(hal.describe_faults(reading.faults)), t)
-        probe_fault = self._probe_fault(t, reading)
-        if probe_fault is not None:
-            return probe_fault
         # A hot value with only the range bit set is a reading, not a miss.
         if (reading is not None and reading.hot is not None
                 and reading.hot >= lim.max_temp_c):
             return self._trip(FAULT_OVER_TEMP,
                               "%.1f \u00b0C reached the %.1f \u00b0C limit"
                               % (reading.hot, lim.max_temp_c), t)
-        # An open or short bit on its own does not cost the reading. It sets
-        # on a fifth of conversions here with a probe that is measuring
-        # correctly, and treating each one as a miss would blind the oven for
-        # that step and spend the window budget -- eight misses a minute --
-        # in seconds. The value is still bounded by every other guard:
+        # An open or short bit does not cost the reading. They are set on
+        # nearly every conversion here by a probe that is measuring
+        # correctly, so treating them as misses would blind the oven
+        # permanently. The value is still bounded by every other guard:
         # over-temperature above, plausibility, rate, stall and frozen below.
         if (reading is None or reading.hot is None
-                or reading.faults & ~_PERSISTENT_SENSOR_FAULTS):
+                or reading.faults & ~_ADVISORY_SENSOR_FAULTS):
             return self._miss(t, reading, relay_on)
 
         # Seeing again. The relay was held open while blind, by this class
@@ -500,34 +491,6 @@ class Supervisor(object):
         self._last_t = t
         self._last_temp = temp
         return None
-
-    def _probe_fault(self, t, reading):
-        """Trip once the open or short bit has been set without a break.
-
-        One assertion is noise on this amplifier; an unbroken run of them is
-        a probe. A step with no reading at all is no evidence either way, so
-        it neither extends the run nor clears it -- the miss path owns that
-        case. See _PERSISTENT_SENSOR_FAULTS.
-        """
-        if reading is None:
-            return None
-        bits = reading.faults & _PERSISTENT_SENSOR_FAULTS
-        if not bits:
-            self._probe_fault_since = None
-            self._probe_fault_bits = hal.FAULT_NONE
-            return None
-        self._probe_fault_bits |= bits
-        if self._probe_fault_since is None:
-            self._probe_fault_since = t
-            return None
-        held = t - self._probe_fault_since
-        if held < self.limits.probe_fault_s:
-            return None
-        return self._trip(
-            FAULT_SENSOR,
-            "%s, unbroken for %.1f s"
-            % (", ".join(hal.describe_faults(self._probe_fault_bits)), held),
-            t)
 
     def _miss(self, t, reading, relay_on):
         """One step without a usable reading. Denies heat for this step,

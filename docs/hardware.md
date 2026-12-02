@@ -93,12 +93,12 @@ closes one of the checks left open when the amplifier was swapped.
 itself and stops at boot unless it is the MCP9601's `0x41`. It reads the
 MCP9601's status bits, and on an MCP9600 those mean something else.
 
-### The open and short bits are real, and they are not trustworthy alone
+### The open and short bits are not usable on this board
 
 The MCP9601 sets bit 4 of its status register when the probe is open and bit
 5 when it is shorted to VDD or ground. The 5165 does wire VSENSE, so both
-bits work — but neither is reliable on a single conversion, in either
-direction **[measured]**.
+bits are live. Neither is trustworthy, in either direction, and on this
+board they are not trustworthy in bulk either **[measured]**.
 
 Measured at 4 Hz by reading the status register directly over I²C, probe
 connected and sitting at room temperature, 816 conversions:
@@ -111,8 +111,6 @@ connected and sitting at room temperature, 816 conversions:
 | hot junction | 23.6 – 23.8 °C | 21.9 → 1359.6 °C |
 | readings outside −20…400 °C | 0% | 27% |
 
-Two things follow, and the second is the one that matters.
-
 **A healthy probe sets the open bit a fifth of the time.** It also sets the
 short bit occasionally, which cannot be true at the same moment. This is not
 a loose terminal: re-landing both leads carefully changed nothing (24.8%
@@ -122,35 +120,70 @@ normal is narrow — 10–19% of VDD, with open circuit immediately above at
 19–50% (MCP960X datasheet DS20005426, Figure 1-2). The 5165 fits Microchip's
 own reference divider, RA 2.0 M, RB 2.49 M, RC 487 K, which puts VSENSE
 around 16.9% of VDD with a probe connected: roughly two points under the
-threshold, inside a window nine points wide. Microchip note that the feature
-is *"characterized but not production tested"*.
+threshold, inside a window nine points wide, on a node whose source
+impedance is megohms. Microchip note that the feature is *"characterized but
+not production tested"*.
 
 **A genuinely open probe does not hold the bit either.** It asserts 68.5% of
-the time, not 100%. So rate does not separate the two cases and neither does
-any single reading — **run length** does, by a factor of sixteen.
+the time, not 100%.
 
-The firmware therefore latches `thermocouple open circuit` or `thermocouple
-short circuit` only after the bit has been set with no clean conversion in
-between for `probe_fault_s`, 2.0 s, which is eight conversions at the 4 Hz
-control cadence — four times the worst run a working probe produced. A
-single assertion does not deny heat and does not refuse a start; the reading
-is still used, because it is still correct.
+#### Run length does not separate them either, 2026-12-02 [measured]
 
-That guard is a backstop, not the main defence. The disconnected probe put
-27% of its readings outside the plausible band, and the miss budget — eight
-in sixty seconds — turns that into a trip in about eight seconds. The stall
-and frozen guards, which catch a probe reading a steady room temperature
-while the oven heats, run as they always have.
+The bench figures above suggested run length did, by a factor of sixteen, so
+the firmware latched only after the bit had been set with no clean
+conversion in between for 2.0 s — eight conversions at the 4 Hz control
+cadence, four times the worst run a working probe had produced.
 
-**Verified on the board, 2026-12-02 [measured].** The persistence rule was
-flashed and then exercised against the real amplifier: the real supervisor,
-driven at the 4 Hz cadence with the relay held off. Over 357 conversions in
-two runs the open bit set on 24.4% and 23.5% of them and the short bit on
-2.5%, with a longest unbroken run of *open* of 2 -- the same picture as the
-bench figures above. Nothing latched, no step was blind, no step refused
-heat, and the miss budget stayed untouched at 0 of 8. The firmware this
-replaced read the same bit as an instant latching trip, and faulted the oven
-within a second of every acknowledgement.
+**That was wrong, and the sample it rested on was too small to show it.**
+Flashed to the board, it faulted the oven every few seconds with a probe
+that was measuring correctly. Acknowledging the fault cleared it for about
+as long as it took to read the screen.
+
+Re-measured, 1191 conversions at 4 Hz, probe reading a steady 22.2–22.4 °C
+with not one failed conversion:
+
+| | |
+|---|---|
+| conversions asserting open or short | **97.4%** |
+| open and short set on the **same** conversion | **67.1%** |
+| longest unbroken run | **95** (≈ 24 s) |
+| longest clean gap | **1** |
+| hot junction | 22.1875 – 22.4375 °C |
+| failed conversions | 0 |
+
+Two thirds of conversions claim the probe is open *and* shorted at the same
+instant. No probe is both, so the detector is not describing the probe. And
+with a longest clean gap of one conversion against runs of 95, there is no
+persistence threshold anywhere that tells this apart from a real fault.
+
+Note that the same board gave 21% open and 1.2% short, longest run 2, a few
+hours earlier, with no firmware change in between. A megohm-impedance node
+two points from its threshold is moved by contact resistance at the terminal
+block, by leakage, by humidity. **That the temperature channel reads
+flawlessly through the very same connection is the point:** the EMF path
+tolerates what the VSENSE divider does not.
+
+**So the firmware does not act on these bits at all.** They never trip and
+they never cost a reading; see `_ADVISORY_SENSOR_FAULTS` in
+*firmware/oven/safety.py*. They are not a backstop that was weakened, they
+are a detector that was never working.
+
+What catches a broken probe is what it does to the readings, which is
+measured and which no amount of VSENSE noise can fake:
+
+* a disconnected probe put **27%** of its readings outside the plausible
+  band, and the miss budget — eight in sixty seconds — turns that into a
+  trip in about eight seconds;
+* its excursions reach 1359 °C, far above the 260 °C over-temperature limit,
+  which trips at once;
+* the stall and frozen guards catch a probe reading a steady room
+  temperature while the oven heats;
+* the rate guard catches a reading that moves faster than the oven can.
+
+Two practical options remain open for the bits themselves, if they are ever
+wanted: re-proportion the 5165's divider so VSENSE sits mid-band and lower
+its impedance, or leave them unused. The second is what is implemented, and
+the first would still rest on a feature the vendor declines to guarantee.
 
 **The probe's tip is its junction.** The 3245's junction is bonded to the
 stainless tip, so the tip is electrically part of the thermocouple. If it
@@ -187,10 +220,28 @@ the Pi and the oven's USB cable and plugging them back in, with nothing else
 changed.
 
 That is the amplifier latching up and holding SDA low, not a wiring fault.
-Seen once. The oven faults safely when it happens -- the supervisor opens
-the relay on the first missing reading -- and the fix is to remove power,
-which can be done from the Pi without touching the bench (see *Cutting the
-oven's power from the Pi*).
+The oven faults safely when it happens -- the supervisor opens the relay on
+the first missing reading -- and the fix is to remove power, which can be
+done from the Pi without touching the bench (see *Cutting the oven's power
+from the Pi*).
+
+**Seen a second time, 2026-12-02, with a trigger [observed].** The same
+signature, SDA held low and `No pull up found on SDA or SCL`, appeared
+immediately after the running app was interrupted at the REPL with Ctrl-C
+and soft-rebooted several times in quick succession. Interrupting the app
+mid-transaction leaves the amplifier part-way through one, and it does not
+recover on its own. Two details worth knowing next time:
+
+* Clocking SCL to free the bus was not enough. SDA had already released by
+  the time the recovery ran, and the bus scanned clean -- but the MCP9601
+  was simply **absent** from it, leaving only the ADT7410 at 0x48. The bus
+  being stuck and the amplifier being gone are two different states, and the
+  second does not announce itself.
+* A real power cycle fixed it, and the board came back reading correctly.
+
+So prefer the app's own console commands to the REPL while it is running,
+and if the REPL is needed, leave it cleanly (Ctrl-B, then Ctrl-D) rather
+than interrupting repeatedly.
 
 ## Measured thermal behaviour
 

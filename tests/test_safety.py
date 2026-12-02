@@ -61,7 +61,7 @@ def test_ceiling_is_inclusive(sup):
 def test_one_open_circuit_assertion_is_not_a_broken_probe(sup):
     # This amplifier sets the bit on about a fifth of conversions with a
     # probe that is measuring correctly, so one of them means nothing and
-    # the reading is still a reading. See _PERSISTENT_SENSOR_FAULTS.
+    # the reading is still a reading. See _ADVISORY_SENSOR_FAULTS.
     f = sup.update(1.0, Reading(25.0, faults=hal.FAULT_OPEN_CIRCUIT), True)
     assert f is None
     assert sup.allow_heat(), "a flagged reading is still a reading"
@@ -102,7 +102,7 @@ def test_a_hot_reading_flagged_out_of_range_is_over_temperature(sup):
 
 
 def test_an_unrecognised_fault_bit_trips_at_once(sup):
-    # No bit defined today lands outside the missable and persistent sets.
+    # No bit defined today lands outside the missable and advisory sets.
     # Any bit added later does, and the supervisor must refuse to guess what
     # it means: it trips until something says otherwise.
     future_bit = 1 << 6
@@ -119,77 +119,68 @@ def test_a_clear_mcp9601_status_is_no_fault():
     assert hal.mcp9601_status_faults(0b11001111) == hal.FAULT_NONE
 
 
-@pytest.mark.parametrize("status, fault, name", [
-    (1 << 4, hal.FAULT_OPEN_CIRCUIT, "open circuit"),
-    (1 << 5, hal.FAULT_SHORT_CIRCUIT, "short circuit"),
+@pytest.mark.parametrize("status, fault", [
+    (1 << 4, hal.FAULT_OPEN_CIRCUIT),
+    (1 << 5, hal.FAULT_SHORT_CIRCUIT),
 ])
-def test_an_mcp9601_probe_fault_trips_once_it_persists(sup, status, fault,
-                                                       name):
-    faults = hal.mcp9601_status_faults(status)
-    assert faults == fault
+def test_an_mcp9601_probe_fault_never_trips_on_its_own(sup, status, fault):
+    # These bits are advisory. On this board a probe reading a steady room
+    # temperature asserts them on 97.4% of conversions, in unbroken runs up
+    # to 95 long, so no quantity of them is evidence of anything. Two solid
+    # minutes must not deny heat.
+    assert hal.mcp9601_status_faults(status) == fault
     t = 0.0
-    f = None
-    # 4 Hz, the control cadence. probe_fault_s is 2.0, so this must trip on
-    # the ninth consecutive assertion and not before.
-    for _ in range(9):
+    for i in range(480):
         t += 0.25
-        assert f is None, "tripped before %.2f s" % t
-        f = sup.update(t, Reading(25.0, faults=faults), True)
-    assert f.code == FAULT_SENSOR
-    assert name in f.message
-    assert "unbroken" in f.message
-    assert not sup.allow_heat()
-
-
-def test_a_probe_fault_stays_latched_after_it_clears(sup):
-    for i in range(9):
-        sup.update(0.25 * (i + 1), Reading(25.0,
-                                           faults=hal.FAULT_OPEN_CIRCUIT),
-                   True)
-    assert sup.tripped
-    assert sup.update(10.0, Reading(25.0), True).code == FAULT_SENSOR
-    assert not sup.allow_heat()
-
-
-def test_one_clean_reading_clears_the_run(sup):
-    # Seven assertions, a clean conversion, seven more: never two seconds
-    # unbroken, so never a fault. This is the pattern a working probe makes.
-    t = 0.0
-    for block in range(2):
-        for _ in range(7):
-            t += 0.25
-            assert sup.update(
-                t, Reading(25.0, faults=hal.FAULT_OPEN_CIRCUIT), True) is None
-        t += 0.25
-        assert sup.update(t, Reading(25.0), True) is None
+        # Idle, wobbling by one LSB, which is what the oven actually does.
+        hot = 22.4375 if i % 2 else 22.3750
+        assert sup.update(t, Reading(hot, faults=fault), False) is None
     assert sup.allow_heat()
+    assert not sup.tripped
+    assert not sup.blind
+
+
+def test_both_bits_at_once_is_not_a_probe_fault(sup):
+    # 67.1% of measured conversions set open AND short together, which
+    # cannot describe any real probe -- it is the detector failing, not the
+    # thermocouple. It must neither trip nor cost the reading.
+    both = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
+    t = 0.0
+    for i in range(240):
+        t += 0.25
+        hot = 22.4375 if i % 2 else 22.3750
+        assert sup.update(t, Reading(hot, faults=both), False) is None
+    assert sup.allow_heat()
+    assert not sup.blind
 
 
 def test_the_measured_assertion_pattern_never_trips(sup):
-    # The worst case measured on this oven with a working probe: runs of two
-    # at a 21% rate, here packed tighter than reality at one in three.
+    # The pattern actually recorded on this oven with a working probe: 1191
+    # conversions, a probe fault asserted on 97.4% of them, longest clean
+    # gap one conversion. Packed here at 39 asserted to every clean one.
+    both = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
     t = 0.0
-    temps = [25 + i * 0.05 for i in range(300)]
-    for i, temp in enumerate(temps):
+    for i in range(400):
         t += 0.25
-        faults = hal.FAULT_OPEN_CIRCUIT if i % 3 else hal.FAULT_NONE
-        assert sup.update(t, Reading(temp, faults=faults), True) is None, \
-            "tripped at step %d" % i
+        faults = hal.FAULT_NONE if i % 40 == 0 else both
+        assert sup.update(t, Reading(25.0 + i * 0.01, faults=faults),
+                          True) is None, "tripped at step %d" % i
     assert sup.allow_heat()
 
 
-def test_a_missed_reading_neither_extends_nor_clears_the_run(sup):
-    t = 0.0
-    for _ in range(5):
-        t += 0.25
-        sup.update(t, Reading(25.0, faults=hal.FAULT_OPEN_CIRCUIT), True)
-    t += 0.25
-    assert sup.update(t, None, True) is None, "one miss is survivable"
-    # The run is still open, so four more assertions reach 2.0 s and trip.
-    for _ in range(4):
-        t += 0.25
-        f = sup.update(t, Reading(25.0, faults=hal.FAULT_OPEN_CIRCUIT), True)
-    assert f.code == FAULT_SENSOR
+def test_a_disconnected_probe_is_still_caught_by_its_readings(sup):
+    # What replaced the bit as the detector. The bits say the same thing in
+    # both halves of this test; only the readings differ, and only the
+    # readings decide.
+    both = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
+    for i in range(20):
+        hot = 22.4375 if i % 2 else 22.3750
+        assert sup.update(0.25 * (i + 1),
+                          Reading(hot, faults=both), False) is None
+    assert sup.allow_heat(), "a steady room temperature is a working probe"
+    f = sup.update(5.5, Reading(1359.6, faults=both), False)
+    assert f is not None, "a disconnected probe must still be caught"
+    assert not sup.allow_heat()
 
 
 def test_a_flagged_reading_still_trips_over_temperature(sup):

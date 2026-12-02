@@ -188,10 +188,22 @@ def write_image(uf2, mount="/mnt/portalboot"):
     Escalates for the same reason enter_bootloader does and no further:
     mounting one labelled volume and copying one file onto it.
 
-    No unmount. The board reboots the instant the copy lands, which takes
-    the volume with it; umount would be racing a device that has already
-    gone.
+    No unmount afterwards. The board reboots the instant the copy lands,
+    which takes the volume with it; umount would be racing a device that has
+    already gone.
+
+    That does leave the mount point occupied by a device that no longer
+    exists, which the next write would trip over -- mount refuses a busy
+    point, and the failure reads as if the bootloader never appeared. So
+    clear a stale mount on the way in, which is the only safe place to do
+    it: by then the board is in its bootloader and anything still mounted
+    here is from a previous write.
     """
+    if os.path.ismount(mount):
+        stale = run("sudo umount %s" % mount)
+        if stale.returncode != 0 and os.path.ismount(mount):
+            return ("%s is already mounted and would not release: %s"
+                    % (mount, (stale.stderr or "").strip()[-200:]))
     result = run("sudo mount /dev/disk/by-label/%s %s"
                  % (BOOTLOADER_LABEL, mount))
     if result.returncode != 0:

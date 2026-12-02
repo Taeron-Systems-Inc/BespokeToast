@@ -90,26 +90,60 @@ MCP9600". Install a current release from the bundle **[spec]**.
 itself and stops at boot unless it is the MCP9601's `0x41`. It reads the
 MCP9601's status bits, and on an MCP9600 those mean something else.
 
-**An open or shorted probe now trips at once.** The MCP9601 sets bit 4 of
-its status register when the probe is open (or its voltage is outside the
-type-K range, which at oven temperatures only a wiring fault causes) and bit
-5 when it is shorted to VDD or ground. The firmware reports them as
-`thermocouple open circuit` and `thermocouple short circuit`, and the
-supervisor latches on either. Before, a disconnected probe produced a reading
-and only the stall and frozen guards could catch it. They still run.
+### The open and short bits are real, and they are not trustworthy alone
 
-The detection works only if the breakout wires the chip's VSENSE pin, and
-that is **[unverified]** for the 5165. To check it, with the oven unpowered at
-the wall, take one probe lead out of the terminal block and power the
-PyPortal over USB: the first reading should fault with `thermocouple open
-circuit`. If it reads a temperature instead, the bits are not wired and the
-oven is protected exactly as it was before.
+The MCP9601 sets bit 4 of its status register when the probe is open and bit
+5 when it is shorted to VDD or ground. The 5165 does wire VSENSE, so both
+bits work — but neither is reliable on a single conversion, in either
+direction **[measured]**.
+
+Measured at 4 Hz by reading the status register directly over I²C, probe
+connected and sitting at room temperature, 816 conversions:
+
+| | probe connected | one lead out of the terminal block |
+|---|---|---|
+| open bit set | **21.0%** | 68.5% |
+| short bit set | 1.2% | 43.1% |
+| longest unbroken run of *open* | **2** | **32** |
+| hot junction | 23.6 – 23.8 °C | 21.9 → 1359.6 °C |
+| readings outside −20…400 °C | 0% | 27% |
+
+Two things follow, and the second is the one that matters.
+
+**A healthy probe sets the open bit a fifth of the time.** It also sets the
+short bit occasionally, which cannot be true at the same moment. This is not
+a loose terminal: re-landing both leads carefully changed nothing (24.8%
+after, 21.0% before). It is the breakout's operating point. The MCP9601
+decides open and short from the voltage on VSENSE, and the band it calls
+normal is narrow — 10–19% of VDD, with open circuit immediately above at
+19–50% (MCP960X datasheet DS20005426, Figure 1-2). The 5165 fits Microchip's
+own reference divider, RA 2.0 M, RB 2.49 M, RC 487 K, which puts VSENSE
+around 16.9% of VDD with a probe connected: roughly two points under the
+threshold, inside a window nine points wide. Microchip note that the feature
+is *"characterized but not production tested"*.
+
+**A genuinely open probe does not hold the bit either.** It asserts 68.5% of
+the time, not 100%. So rate does not separate the two cases and neither does
+any single reading — **run length** does, by a factor of sixteen.
+
+The firmware therefore latches `thermocouple open circuit` or `thermocouple
+short circuit` only after the bit has been set with no clean conversion in
+between for `probe_fault_s`, 2.0 s, which is eight conversions at the 4 Hz
+control cadence — four times the worst run a working probe produced. A
+single assertion does not deny heat and does not refuse a start; the reading
+is still used, because it is still correct.
+
+That guard is a backstop, not the main defence. The disconnected probe put
+27% of its readings outside the plausible band, and the miss budget — eight
+in sixty seconds — turns that into a trip in about eight seconds. The stall
+and frozen guards, which catch a probe reading a steady room temperature
+while the oven heats, run as they always have.
 
 **The probe's tip is its junction.** The 3245's junction is bonded to the
 stainless tip, so the tip is electrically part of the thermocouple. If it
-touches the oven's metal it ties the input to the chassis. Expect a short
-circuit fault, if VSENSE is wired, or a noisy reading if it is not. Mount it
-so the tip touches nothing but air.
+touches the oven's metal it ties the input to the chassis. VSENSE is wired,
+so expect the short circuit bit to start setting in earnest. Mount it so the
+tip touches nothing but air.
 
 **The probe is slower.** A 2 mm steel tip responds more slowly than a bare
 bead, so the oven will look like it lags more and coasts further past a peak
@@ -261,6 +295,23 @@ Consequences worth recording:
 microSD slot and light sensor **[spec]**, and the NeoPixel, which is in any
 case enclosed and invisible — see above.
 
+**A third thermometer, on the I²C bus.** Scanning the bus finds two devices,
+not one: the MCP9601 at `0x67` and an **ADT7410 at `0x48`** **[observed]**,
+the PyPortal's own on-board temperature sensor. Its ID register (`0x0B`)
+reads `0xCB`, the part's manufacturer signature. Nothing in this firmware
+has ever read it, and no document here mentioned it before.
+
+It is worth knowing about because *The enclosure warms unevenly*, below,
+wants a thermometer that is neither the amplifier's cold junction nor the
+SAMD51 die, and this is one — on the controller board, a third point in the
+same box. It read 27.2 °C against a 23.3 °C cold junction and a 30.7 °C CPU
+die with the oven cold, which is the expected ordering. It is **not** a
+cavity reference and cannot bound the cold-junction compensation error
+(open question 4); for that the probe has to be in the oven. Note also that
+every sample taken so far returned exactly 27.0000 °C before drifting to
+27.1875 — so confirm it is actually converting before trusting it
+**[unverified]**.
+
 The speaker **is** used, for two sounds: a rising arpeggio when a profile
 finishes, and a falling tone pair, twice, on a fault or a preheat that timed
 out. Both are under two seconds and play without blocking the loop; see
@@ -321,9 +372,6 @@ cleared it.
 4. How large is the cold-junction compensation error at peak? Bounding it
    needs a reference probe in the cavity (see *The enclosure warms
    unevenly*).
-5. Does the Adafruit 5165 wire the MCP9601's VSENSE pin? If not, the open
-   and short circuit bits never set (see *What changed from the MCP9600 and
-   the bare-bead probe*).
-6. How much lag and coast does the 3245's steel tip add? The step tests need
+5. How much lag and coast does the 3245's steel tip add? The step tests need
    repeating on it.
 

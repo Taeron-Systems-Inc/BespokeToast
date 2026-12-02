@@ -11,6 +11,9 @@ will be skipped and someone will wonder why their change did nothing.
     python3 tools/release.py --check     what would happen, touching nothing
     python3 tools/release.py --build     build on the build host only
     python3 tools/release.py --flash     build, then flash and verify
+    python3 tools/release.py --flash --write
+                                        ... and write the image too, without
+                                        stopping for a human to confirm it
     python3 tools/release.py --rollback  reflash the image before the last one
 
 See docs/frozen-build.md for how the build host was set up and why the
@@ -117,6 +120,19 @@ def shadowing():
     return [n for n in names if os.path.exists(os.path.join(MOUNT, n))]
 
 
+def volume_mounted(path=None):
+    """Whether MOUNT actually has a filesystem on it.
+
+    os.path.ismount, not os.path.isdir: the mount point exists whether or
+    not CIRCUITPY is mounted there, and shadowing() asking os.path.exists
+    about an empty directory cannot tell "nothing is shadowing" from "I am
+    not looking at the volume". It answered the first for years while doing
+    the second -- on this bench CIRCUITPY does not auto-mount at all, so the
+    check was vacuous every single time it printed reassurance.
+    """
+    return os.path.ismount(path or MOUNT)
+
+
 def enter_bootloader():
     """Ask the board to reboot into UF2. No physical access needed, which
     matters: the USB port is behind a panel held by two screws.
@@ -164,6 +180,28 @@ def wait_for_bootloader(timeout=45):
             return True
         time.sleep(1)
     return False
+
+
+def write_image(uf2, mount="/mnt/portalboot"):
+    """Mount the bootloader volume and copy the image onto it.
+
+    Escalates for the same reason enter_bootloader does and no further:
+    mounting one labelled volume and copying one file onto it.
+
+    No unmount. The board reboots the instant the copy lands, which takes
+    the volume with it; umount would be racing a device that has already
+    gone.
+    """
+    result = run("sudo mount /dev/disk/by-label/%s %s"
+                 % (BOOTLOADER_LABEL, mount))
+    if result.returncode != 0:
+        return ("could not mount %s: %s"
+                % (BOOTLOADER_LABEL, (result.stderr or "").strip()[-200:]))
+    result = run("sudo cp %s %s/" % (uf2, mount))
+    if result.returncode != 0:
+        return ("could not copy the image: %s"
+                % (result.stderr or "").strip()[-200:])
+    return None
 
 
 def rotate_images(new_uf2, images=IMAGES):
@@ -260,6 +298,12 @@ def main(argv):
     if mode not in ("--check", "--build", "--flash", "--rollback"):
         print(__doc__)
         return 2
+    extra = [a for a in argv[2:] if a != "--write"]
+    if extra:
+        print("unrecognised: %s" % " ".join(extra))
+        print(__doc__)
+        return 2
+    write = "--write" in argv[2:]
 
     if mode == "--rollback":
         image = rollback_image()
@@ -310,15 +354,25 @@ def main(argv):
         return 1
     print("             reachable")
 
-    shadows = shadowing()
-    if shadows:
-        print("!! %s carries files that shadow a frozen build: %s"
-              % (MOUNT, ", ".join(shadows)))
-        print("   Everything would still work, on a third of the memory.")
-        if mode == "--flash":
-            return 1
+    if not volume_mounted():
+        print("volume     : nothing mounted at %s, so NOT CHECKED" % MOUNT)
+        print("             A copy of oven/ on CIRCUITPY overrides the frozen")
+        print("             build silently. To check, either mount it")
+        print("               sudo mount -o ro /dev/disk/by-label/CIRCUITPY %s"
+              % MOUNT)
+        print("             or ask the board, which is the honest answer:")
+        print("             sys.path is ['', '/', '.frozen', '/lib'], so an")
+        print("             `oven` at / or /lib wins over the image.")
     else:
-        print("volume     : clean, nothing shadowing the frozen modules")
+        shadows = shadowing()
+        if shadows:
+            print("!! %s carries files that shadow a frozen build: %s"
+                  % (MOUNT, ", ".join(shadows)))
+            print("   Everything would still work, on a third of the memory.")
+            if mode == "--flash":
+                return 1
+        else:
+            print("volume     : clean, nothing shadowing the frozen modules")
 
     if mode == "--check":
         print("nothing done. --build to build, --flash to build and flash.")
@@ -354,11 +408,6 @@ def main(argv):
         return 1
     print("fetched %s (%d bytes)" % (local, os.path.getsize(local)))
 
-    current, kept = rotate_images(local)
-    print("kept       : %s%s" % (current,
-                                 "" if kept is None
-                                 else "\n             previous image at " + kept))
-
     print("asking the board to enter its bootloader")
     problem = enter_bootloader()
     if problem:
@@ -369,11 +418,41 @@ def main(argv):
               % BOOTLOADER_LABEL)
         print("   double-tapping reset, which means opening the panel.")
         return 1
+
+    # The ring is rotated from here down, never above. It used to rotate
+    # before the board had even been asked for its bootloader, so a run that
+    # got no further than "PORTALBOOT did not appear" still rewrote it --
+    # recording an image that was never written and pushing out the one the
+    # board was actually running. It records what was sent to the board, so
+    # nothing may be sent before it.
+    def keep():
+        current, kept = rotate_images(local)
+        print("kept       : %s%s" % (current,
+                                     "" if kept is None
+                                     else "\n             previous image at "
+                                     + kept))
+
+    if write:
+        problem = write_image(local)
+        if problem:
+            print("!! %s" % problem)
+            print("   The image is still staged, and the board is still in")
+            print("   its bootloader. These two finish it by hand:")
+            print("  sudo mount /dev/disk/by-label/%s /mnt/portalboot"
+                  % BOOTLOADER_LABEL)
+            print("  sudo cp %s /mnt/portalboot/" % local)
+            return 1
+        print("wrote      : onto %s; the board reboots itself now"
+              % BOOTLOADER_LABEL)
+        keep()
+        return 0
+
+    keep()
     print("bootloader is up; copy the image onto it and the board reboots:")
     print("  sudo mount /dev/disk/by-label/%s /mnt/portalboot" % BOOTLOADER_LABEL)
     print("  sudo cp %s /mnt/portalboot/" % local)
     print("(left as a manual step: writing to a bootloader is the one thing")
-    print(" here worth a human confirming.)")
+    print(" here worth a human confirming. --write does it unattended.)")
     return 0
 
 

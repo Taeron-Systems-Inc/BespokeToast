@@ -328,3 +328,44 @@ The association is untouched throughout — ping stays at 0% loss — so this
 is the co-processor intermittently not answering over SPI, not a network
 fault. It is self-healing, and the cost is a page that is unreachable for
 tens of seconds at a time. Undiagnosed.
+
+### It is worse than intermittent: no request has ever been served [measured]
+
+Re-measured 2026-12-02 against the running app, from the Pi on the same
+wired network. The oven's address is **http://10.20.10.248/** (printed by
+the app at every boot; `10.20.10.153` in earlier notes is a different
+device entirely).
+
+Every request behaves the same way. The TCP connection is accepted, no
+bytes come back, and curl times out. The app says why on its own console
+the moment the request arrives:
+
+    # web: stopped serving (MemoryError('memory allocation failed, allocating 160 bytes',))
+    # web: http://10.20.10.248/ -- runs and profiles, while idle
+
+It then restarts the server and the next request repeats it exactly. So
+the failure is not the SPI flakiness above and it is not self-healing in
+any useful sense: the service is up, reachable and permanently unable to
+answer.
+
+It is a memory problem, not a network one, and the margin is far smaller
+than the numbers first suggest:
+
+| when | free | **largest contiguous block** |
+|---|---|---|
+| fresh boot, idle | 37104 | **4800** |
+| after one DIAGNOSTIC fast run | 32736 | **1616** |
+
+Serving one request needs more than the largest free block, even though
+the amount is small, because handling a socket allocates repeatedly while
+the heap is already in pieces. The same shortage is what makes the
+120-pixel logo fail after a run (`MemoryError allocating 3072 bytes`).
+
+Freezing `oven/` into the image already bought about 42 kB (see
+*docs/frozen-build.md*) and it was not enough. Fixing this means spending
+less, not finding more: writing a fixed response straight to the socket
+instead of going through `adafruit_esp32spi_wsgiserver`, which builds the
+reply in memory first. Until then the web UI should be treated as absent,
+and the USB console is the only interface.
+
+**[measured]** on the 2026-12-02 build.

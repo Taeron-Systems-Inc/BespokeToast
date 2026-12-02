@@ -450,5 +450,11 @@ cleared it.
    needs a reference probe in the cavity (see *The enclosure warms
    unevenly*).
 5. How much lag and coast does the 3245's steel tip add? The step tests need
-   repeating on it.
+   repeating on it. First figures from a real run, 2026-12-02: DIAGNOSTIC
+   fast (95 C peak) overshot to 100.25 C, against 98.8 C for the same
+   profile in simulation, so the steel tip is costing roughly 1.5 C of
+   extra coast on a shallow profile. A reflow profile climbs far harder and
+   has not been tried.
+6. Can the web UI be made to serve at all on this board? It is reachable
+   and has never answered a request; see *docs/network.md*.
 

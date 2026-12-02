@@ -18,7 +18,7 @@ Faults that clear themselves hide the thing that caused them.
 control error larger and asks for more heat. Validation therefore runs before
 the controller sees a reading, not after.
 
-**Blind is not the same as broken.** The MCP9600 shares an I2C bus with
+**Blind is not the same as broken.** The amplifier shares an I2C bus with
 everything else, and one read in a long run can fail for no lasting reason.
 Tripping on that ended whole runs on a single hiccup. So a *missed* reading
 -- nothing came back, or the bus failed, or the value was out of range -- is
@@ -58,6 +58,40 @@ FAULT_CPU_HOT = 10
 # Sensor fault bits that mean "this one read failed" rather than "the probe is
 # broken". Only these, or no reading at all, count as a tolerable miss.
 _MISSABLE_SENSOR_FAULTS = hal.FAULT_BUS | hal.FAULT_RANGE
+
+# Probe fault bits this firmware does not act on.
+#
+# The MCP9601 decides open and short per conversion from the voltage on its
+# VSENSE pin, and the band it calls normal is narrow: 10-19% of VDD, with
+# open circuit immediately above at 19-50% (MCP960X datasheet DS20005426,
+# Figure 1-2). The Adafruit 5165 fits Microchip's own reference divider --
+# RA 2.0 M, RB 2.49 M, RC 487 K -- which places VSENSE about two points
+# under that threshold, on a node whose source impedance is megohms.
+# Microchip mark the feature "characterized but not production tested".
+#
+# On this board it is not usable at all. Measured at 4 Hz with the probe
+# reading a steady 22.2-22.4 C and not one failed conversion in 1191
+# samples: a probe fault was asserted on 97.4% of them, and open and short
+# were set TOGETHER on 67.1%. A probe cannot be open and shorted in the same
+# instant, so the detector is not describing the probe. The longest unbroken
+# run was 95 conversions and the longest clean gap was 1, so there is no
+# persistence threshold that separates this from a real fault: the build
+# before this one tripped after 2.0 s and faulted the oven every few seconds
+# with a perfectly good probe.
+#
+# An earlier sample on the same hardware gave 21% open and 1.2% short with a
+# longest run of 2. No firmware changed in between. The VSENSE node is high
+# impedance enough that contact resistance at the terminal block moves it,
+# and that the same board reads temperature flawlessly through that same
+# connection is the point: the EMF path tolerates what the divider does not.
+#
+# So these bits are advisory. They never trip and they never cost a reading.
+# A probe that is really open is caught by what it does to the readings: a
+# disconnected probe put 27% of them outside the plausible band, which the
+# miss budget -- eight in sixty seconds -- turns into a trip in about eight
+# seconds, with the rate, stall and frozen guards behind that and
+# over-temperature above.
+_ADVISORY_SENSOR_FAULTS = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
 
 _FAULT_TEXT = {
     FAULT_OVER_TEMP: "over temperature",
@@ -122,7 +156,7 @@ class Limits(object):
         # the enclosure material: the printed parts sit away from the oven and
         # are reached by thermally protected wiring, so softening is not the
         # constraint. The binding part is the TFT, typically rated to 70 °C
-        # operating; the SAMD51 is good to 85 °C and the MCP9600 to 125 °C.
+        # operating; the SAMD51 is good to 85 °C and the MCP9601 to 125 °C.
         # 60 °C was too tight to run back to back -- the enclosure rises about
         # 21 °C per run and peaks after it, so a second run had to wait.
         #
@@ -230,7 +264,12 @@ class Supervisor(object):
         """
         if reading is None or reading.hot is None:
             return Fault(FAULT_SENSOR_STALE, "no reading before start")
-        if reading.faults:
+        # The open and short bits do not refuse a start. A healthy probe
+        # sets them on nearly every conversion here, so refusing on them
+        # would refuse every start. A probe that is really open is caught by
+        # its readings once the run is under way, before the relay has done
+        # anything much. See _ADVISORY_SENSOR_FAULTS.
+        if reading.faults & ~_ADVISORY_SENSOR_FAULTS:
             return Fault(FAULT_SENSOR,
                          ", ".join(hal.describe_faults(reading.faults)))
         lim = self.limits
@@ -317,8 +356,12 @@ class Supervisor(object):
 
         lim = self.limits
 
-        # A definite probe fault trips at once. A failed read is a miss.
-        if reading is not None and reading.faults & ~_MISSABLE_SENSOR_FAULTS:
+        # A definite probe fault trips at once. A failed read is a miss,
+        # and the MCP9601's open and short bits are advisory. No bit defined
+        # today reaches this branch; it is the default for any added later,
+        # which should trip until something says otherwise.
+        if reading is not None and reading.faults & ~(
+                _MISSABLE_SENSOR_FAULTS | _ADVISORY_SENSOR_FAULTS):
             return self._trip(
                 FAULT_SENSOR,
                 ", ".join(hal.describe_faults(reading.faults)), t)
@@ -328,7 +371,13 @@ class Supervisor(object):
             return self._trip(FAULT_OVER_TEMP,
                               "%.1f \u00b0C reached the %.1f \u00b0C limit"
                               % (reading.hot, lim.max_temp_c), t)
-        if reading is None or reading.hot is None or reading.faults:
+        # An open or short bit does not cost the reading. They are set on
+        # nearly every conversion here by a probe that is measuring
+        # correctly, so treating them as misses would blind the oven
+        # permanently. The value is still bounded by every other guard:
+        # over-temperature above, plausibility, rate, stall and frozen below.
+        if (reading is None or reading.hot is None
+                or reading.faults & ~_ADVISORY_SENSOR_FAULTS):
             return self._miss(t, reading, relay_on)
 
         # Seeing again. The relay was held open while blind, by this class

@@ -58,11 +58,14 @@ def test_ceiling_is_inclusive(sup):
 
 # -- the failure direction that actually hurts ------------------------------
 
-def test_thermocouple_open_circuit_denies_heat(sup):
+def test_one_open_circuit_assertion_is_not_a_broken_probe(sup):
+    # This amplifier sets the bit on about a fifth of conversions with a
+    # probe that is measuring correctly, so one of them means nothing and
+    # the reading is still a reading. See _ADVISORY_SENSOR_FAULTS.
     f = sup.update(1.0, Reading(25.0, faults=hal.FAULT_OPEN_CIRCUIT), True)
-    assert f.code == FAULT_SENSOR
-    assert not sup.allow_heat()
-    assert "open circuit" in f.message
+    assert f is None
+    assert sup.allow_heat(), "a flagged reading is still a reading"
+    assert not sup.blind
 
 
 def test_bus_failure_denies_heat(sup):
@@ -98,10 +101,96 @@ def test_a_hot_reading_flagged_out_of_range_is_over_temperature(sup):
     assert not sup.allow_heat()
 
 
-def test_a_definite_probe_fault_still_trips_at_once(sup):
-    f = sup.update(1.0, Reading(None, faults=hal.FAULT_BUS
-                                | hal.FAULT_SHORT_CIRCUIT), True)
+def test_an_unrecognised_fault_bit_trips_at_once(sup):
+    # No bit defined today lands outside the missable and advisory sets.
+    # Any bit added later does, and the supervisor must refuse to guess what
+    # it means: it trips until something says otherwise.
+    future_bit = 1 << 6
+    f = sup.update(1.0, Reading(25.0, faults=future_bit), True)
     assert f.code == FAULT_SENSOR
+    assert not sup.allow_heat()
+
+
+# -- the MCP9601's status register ------------------------------------------
+
+def test_a_clear_mcp9601_status_is_no_fault():
+    # Burst complete, temperature updated, all four alerts: none is a probe
+    # fault.
+    assert hal.mcp9601_status_faults(0b11001111) == hal.FAULT_NONE
+
+
+@pytest.mark.parametrize("status, fault", [
+    (1 << 4, hal.FAULT_OPEN_CIRCUIT),
+    (1 << 5, hal.FAULT_SHORT_CIRCUIT),
+])
+def test_an_mcp9601_probe_fault_never_trips_on_its_own(sup, status, fault):
+    # These bits are advisory. On this board a probe reading a steady room
+    # temperature asserts them on 97.4% of conversions, in unbroken runs up
+    # to 95 long, so no quantity of them is evidence of anything. Two solid
+    # minutes must not deny heat.
+    assert hal.mcp9601_status_faults(status) == fault
+    t = 0.0
+    for i in range(480):
+        t += 0.25
+        # Idle, wobbling by one LSB, which is what the oven actually does.
+        hot = 22.4375 if i % 2 else 22.3750
+        assert sup.update(t, Reading(hot, faults=fault), False) is None
+    assert sup.allow_heat()
+    assert not sup.tripped
+    assert not sup.blind
+
+
+def test_both_bits_at_once_is_not_a_probe_fault(sup):
+    # 67.1% of measured conversions set open AND short together, which
+    # cannot describe any real probe -- it is the detector failing, not the
+    # thermocouple. It must neither trip nor cost the reading.
+    both = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
+    t = 0.0
+    for i in range(240):
+        t += 0.25
+        hot = 22.4375 if i % 2 else 22.3750
+        assert sup.update(t, Reading(hot, faults=both), False) is None
+    assert sup.allow_heat()
+    assert not sup.blind
+
+
+def test_the_measured_assertion_pattern_never_trips(sup):
+    # The pattern actually recorded on this oven with a working probe: 1191
+    # conversions, a probe fault asserted on 97.4% of them, longest clean
+    # gap one conversion. Packed here at 39 asserted to every clean one.
+    both = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
+    t = 0.0
+    for i in range(400):
+        t += 0.25
+        faults = hal.FAULT_NONE if i % 40 == 0 else both
+        assert sup.update(t, Reading(25.0 + i * 0.01, faults=faults),
+                          True) is None, "tripped at step %d" % i
+    assert sup.allow_heat()
+
+
+def test_a_disconnected_probe_is_still_caught_by_its_readings(sup):
+    # What replaced the bit as the detector. The bits say the same thing in
+    # both halves of this test; only the readings differ, and only the
+    # readings decide.
+    both = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
+    for i in range(20):
+        hot = 22.4375 if i % 2 else 22.3750
+        assert sup.update(0.25 * (i + 1),
+                          Reading(hot, faults=both), False) is None
+    assert sup.allow_heat(), "a steady room temperature is a working probe"
+    f = sup.update(5.5, Reading(1359.6, faults=both), False)
+    assert f is not None, "a disconnected probe must still be caught"
+    assert not sup.allow_heat()
+
+
+def test_a_flagged_reading_still_trips_over_temperature(sup):
+    f = sup.update(1.0, Reading(265.0, faults=hal.FAULT_OPEN_CIRCUIT), True)
+    assert f.code == FAULT_OVER_TEMP
+
+
+def test_an_open_and_shorted_probe_reports_both():
+    assert hal.mcp9601_status_faults(0b00110000) == (
+        hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT)
 
 
 def test_too_many_misses_in_a_row_trips(sup):
@@ -396,7 +485,15 @@ def test_start_refused_when_the_oven_is_still_hot():
 def test_start_refused_with_a_faulty_probe():
     s = Supervisor()
     assert s.check_start(
-        Reading(25.0, faults=hal.FAULT_OPEN_CIRCUIT)).code == FAULT_SENSOR
+        Reading(25.0, faults=hal.FAULT_RANGE)).code == FAULT_SENSOR
+
+
+def test_start_is_not_refused_by_one_open_circuit_assertion():
+    # One in five conversions sets it on a healthy probe, so refusing here
+    # would make START a coin toss. A probe that is really open holds the
+    # bit and update() latches within probe_fault_s of the run beginning.
+    assert Supervisor().check_start(
+        Reading(25.0, faults=hal.FAULT_OPEN_CIRCUIT)) is None
 
 
 def test_start_refused_with_no_reading():

@@ -164,8 +164,13 @@ def test_no_heat_is_ever_commanded_once_a_fault_latches(rig):
     sensor.temp = profile.target_at(0.0)
     run_for(app, clock, 2.0)
     assert app.state == STATE_RUNNING
+    # The open bit is advisory and latches nothing on its own, so what
+    # faults here is what a broken probe does to the readings. The bit is
+    # set alongside, exactly as the amplifier sets it, and adds nothing.
+    # See _ADVISORY_SENSOR_FAULTS.
     sensor.faults = hal.FAULT_OPEN_CIRCUIT
-    run_for(app, clock, 1.0)
+    sensor.temp = 1359.6
+    run_for(app, clock, 3.0)
     assert app.state == STATE_FAULT
     relay.history = []
     run_for(app, clock, 30.0)
@@ -222,7 +227,8 @@ def test_faults_need_acknowledging_before_another_run(rig):
     sensor.temp = profile.target_at(0.0)
     run_for(app, clock, 2.0)
     sensor.faults = hal.FAULT_OPEN_CIRCUIT
-    run_for(app, clock, 1.0)
+    sensor.temp = 1359.6
+    run_for(app, clock, 3.0)
     sensor.faults = hal.FAULT_NONE
     sensor.temp = 25.0
     run_for(app, clock, 10.0)

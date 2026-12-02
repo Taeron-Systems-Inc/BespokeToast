@@ -23,7 +23,7 @@ are tagged so it is clear what rests on what:
 | MCU | ATSAMD51J20 **[observed]** |
 | USB ID | `239a:8036` **[observed]** |
 | Board UID | `FCC166805943385320202046141E04FF` **[observed]** |
-| CircuitPython | **8.0.5** (2023-03-31) **[observed]** |
+| CircuitPython | **8.0.5-dirty**, built 2026-10-30 **[observed]** -- a locally patched rebuild with `oven/` frozen in (see *docs/frozen-build.md*), not the upstream 8.0.5 of 2023-03-31 |
 | Serial | USB CDC console; enumerates as `Adafruit Industries LLC PyPortal` **[observed]** |
 | Mass storage | 8 MB FAT volume, label `CIRCUITPY` **[observed]** |
 
@@ -65,14 +65,142 @@ auto-reload. All of those are safe.
 
 | | |
 |---|---|
-| Device | MCP9600 thermocouple amplifier **[observed + confirmed]** |
-| Thermocouple | Type **K** **[observed]** |
-| I²C address | `0x67` (103 decimal) **[observed]** |
+| Device | MCP9601 thermocouple amplifier, Adafruit **5165** (STEMMA QT) **[confirmed]** |
+| Thermocouple | Type **K**, Adafruit **3245**: glass braid, 2 mm stainless tip **[confirmed]** |
+| I²C address | `0x67` (103 decimal), the board's default **[spec]** |
 | Bus | `board.SCL` / `board.SDA` at 100 kHz **[observed]** |
-| Driver | `adafruit_mcp9600` **[observed]** |
+| Driver | `adafruit_mcp9600`, which serves both chips **[spec]** |
 
 Probe placement inside the oven cavity is **[unverified]**, which leaves thermal
 lag between element and probe unquantified.
+
+### What changed from the MCP9600 and the bare-bead probe
+
+The oven was built with an MCP9600 (Adafruit 4101) and a bare-bead type-K
+probe (Adafruit 270). **Everything measured in this document was measured on
+that pair**: the step tests, the coast, the latch-up and the enclosure
+temperatures. None of it has been repeated on the new parts yet.
+
+**The driver on the board accepts the MCP9601 [observed].** It checks the
+chip's device ID, and older releases of `adafruit_mcp9600` accept only the
+MCP9600's `0x40`; with one of those the firmware stops at boot with "Failed to
+find MCP9600". The installed release is not one of those. The app gets past
+boot and returns probe readings, and `oven/hardware.py` refuses anything but
+the MCP9601's `0x41`, so the chip and the driver are both confirmed good. This
+closes one of the checks left open when the amplifier was swapped.
+
+**The firmware refuses an MCP9600.** `oven/hardware.py` reads the device ID
+itself and stops at boot unless it is the MCP9601's `0x41`. It reads the
+MCP9601's status bits, and on an MCP9600 those mean something else.
+
+### The open and short bits are not usable on this board
+
+The MCP9601 sets bit 4 of its status register when the probe is open and bit
+5 when it is shorted to VDD or ground. The 5165 does wire VSENSE, so both
+bits are live. Neither is trustworthy, in either direction, and on this
+board they are not trustworthy in bulk either **[measured]**.
+
+Measured at 4 Hz by reading the status register directly over I²C, probe
+connected and sitting at room temperature, 816 conversions:
+
+| | probe connected | one lead out of the terminal block |
+|---|---|---|
+| open bit set | **21.0%** | 68.5% |
+| short bit set | 1.2% | 43.1% |
+| longest unbroken run of *open* | **2** | **32** |
+| hot junction | 23.6 – 23.8 °C | 21.9 → 1359.6 °C |
+| readings outside −20…400 °C | 0% | 27% |
+
+**A healthy probe sets the open bit a fifth of the time.** It also sets the
+short bit occasionally, which cannot be true at the same moment. This is not
+a loose terminal: re-landing both leads carefully changed nothing (24.8%
+after, 21.0% before). It is the breakout's operating point. The MCP9601
+decides open and short from the voltage on VSENSE, and the band it calls
+normal is narrow — 10–19% of VDD, with open circuit immediately above at
+19–50% (MCP960X datasheet DS20005426, Figure 1-2). The 5165 fits Microchip's
+own reference divider, RA 2.0 M, RB 2.49 M, RC 487 K, which puts VSENSE
+around 16.9% of VDD with a probe connected: roughly two points under the
+threshold, inside a window nine points wide, on a node whose source
+impedance is megohms. Microchip note that the feature is *"characterized but
+not production tested"*.
+
+**A genuinely open probe does not hold the bit either.** It asserts 68.5% of
+the time, not 100%.
+
+#### Run length does not separate them either, 2026-12-02 [measured]
+
+The bench figures above suggested run length did, by a factor of sixteen, so
+the firmware latched only after the bit had been set with no clean
+conversion in between for 2.0 s — eight conversions at the 4 Hz control
+cadence, four times the worst run a working probe had produced.
+
+**That was wrong, and the sample it rested on was too small to show it.**
+Flashed to the board, it faulted the oven every few seconds with a probe
+that was measuring correctly. Acknowledging the fault cleared it for about
+as long as it took to read the screen.
+
+Re-measured, 1191 conversions at 4 Hz, probe reading a steady 22.2–22.4 °C
+with not one failed conversion:
+
+| | |
+|---|---|
+| conversions asserting open or short | **97.4%** |
+| open and short set on the **same** conversion | **67.1%** |
+| longest unbroken run | **95** (≈ 24 s) |
+| longest clean gap | **1** |
+| hot junction | 22.1875 – 22.4375 °C |
+| failed conversions | 0 |
+
+Two thirds of conversions claim the probe is open *and* shorted at the same
+instant. No probe is both, so the detector is not describing the probe. And
+with a longest clean gap of one conversion against runs of 95, there is no
+persistence threshold anywhere that tells this apart from a real fault.
+
+Note that the same board gave 21% open and 1.2% short, longest run 2, a few
+hours earlier, with no firmware change in between. A megohm-impedance node
+two points from its threshold is moved by contact resistance at the terminal
+block, by leakage, by humidity. **That the temperature channel reads
+flawlessly through the very same connection is the point:** the EMF path
+tolerates what the VSENSE divider does not.
+
+**So the firmware does not act on these bits at all.** They never trip and
+they never cost a reading; see `_ADVISORY_SENSOR_FAULTS` in
+*firmware/oven/safety.py*. They are not a backstop that was weakened, they
+are a detector that was never working.
+
+What catches a broken probe is what it does to the readings, which is
+measured and which no amount of VSENSE noise can fake:
+
+* a disconnected probe put **27%** of its readings outside the plausible
+  band, and the miss budget — eight in sixty seconds — turns that into a
+  trip in about eight seconds;
+* its excursions reach 1359 °C, far above the 260 °C over-temperature limit,
+  which trips at once;
+* the stall and frozen guards catch a probe reading a steady room
+  temperature while the oven heats;
+* the rate guard catches a reading that moves faster than the oven can.
+
+Two practical options remain open for the bits themselves, if they are ever
+wanted: re-proportion the 5165's divider so VSENSE sits mid-band and lower
+its impedance, or leave them unused. The second is what is implemented, and
+the first would still rest on a feature the vendor declines to guarantee.
+
+**The probe's tip is its junction.** The 3245's junction is bonded to the
+stainless tip, so the tip is electrically part of the thermocouple. If it
+touches the oven's metal it ties the input to the chassis. VSENSE is wired,
+so expect the short circuit bit to start setting in earnest. Mount it so the
+tip touches nothing but air.
+
+**The probe is slower.** A 2 mm steel tip responds more slowly than a bare
+bead, so the oven will look like it lags more and coasts further past a peak
+than *Measured thermal behaviour* says. The controller was tuned on those
+figures. Repeat the step tests before trusting a reflow profile to them
+**[unverified]**.
+
+**The PyPortal's I²C port jumper must be on 3V.** The port supplies 5 V by
+default, and the breakout pulls SDA and SCL up to its supply through 10 kΩ.
+At 5 V that back-feeds the SAMD51's 3.3 V rail through the bus lines, which
+stopped the board booting with the MCP9600 fitted.
 
 ### The amplifier can latch up and hold the bus down
 
@@ -92,12 +220,33 @@ the Pi and the oven's USB cable and plugging them back in, with nothing else
 changed.
 
 That is the amplifier latching up and holding SDA low, not a wiring fault.
-Seen once. The oven faults safely when it happens -- the supervisor opens
-the relay on the first missing reading -- and the fix is to remove power,
-which can be done from the Pi without touching the bench (see *Cutting the
-oven's power from the Pi*).
+The oven faults safely when it happens -- the supervisor opens the relay on
+the first missing reading -- and the fix is to remove power, which can be
+done from the Pi without touching the bench (see *Cutting the oven's power
+from the Pi*).
+
+**Seen a second time, 2026-12-02, with a trigger [observed].** The same
+signature, SDA held low and `No pull up found on SDA or SCL`, appeared
+immediately after the running app was interrupted at the REPL with Ctrl-C
+and soft-rebooted several times in quick succession. Interrupting the app
+mid-transaction leaves the amplifier part-way through one, and it does not
+recover on its own. Two details worth knowing next time:
+
+* Clocking SCL to free the bus was not enough. SDA had already released by
+  the time the recovery ran, and the bus scanned clean -- but the MCP9601
+  was simply **absent** from it, leaving only the ADT7410 at 0x48. The bus
+  being stuck and the amplifier being gone are two different states, and the
+  second does not announce itself.
+* A real power cycle fixed it, and the board came back reading correctly.
+
+So prefer the app's own console commands to the REPL while it is running,
+and if the REPL is needed, leave it cleanly (Ctrl-B, then Ctrl-D) rather
+than interrupting repeatedly.
 
 ## Measured thermal behaviour
+
+Measured with the MCP9600 and the bare-bead probe; see *What changed from the
+MCP9600 and the bare-bead probe*.
 
 Two step tests were run on 2026-08-25, empty oven, logged at 2 Hz:
 `data/e2-step-test-2026-08-25.csv` (26 → 200 °C) and
@@ -151,9 +300,10 @@ overshoot its peak.
 
 ## The enclosure warms unevenly
 
-Two thermometers sit in the enclosure: the MCP9600's cold junction (its own
+Two thermometers sit in the enclosure: the amplifier's cold junction (its own
 die, which it needs anyway to compensate the thermocouple) and the SAMD51's
-die. Across a full run they behave completely differently **[measured]**:
+die. Across a full run they behave completely differently **[measured]**, on
+the MCP9600:
 
 | | cold junction | controller die |
 |---|---|---|
@@ -199,7 +349,7 @@ Consequences worth recording:
   non-visual one.
 - **The enclosure sits next to a heat source.** Internal ambient will rise during
   a run by an unmeasured amount. Two consequences: the enclosure material's
-  softening point is a limit nobody has characterised, and the MCP9600's
+  softening point is a limit nobody has characterised, and the amplifier's
   cold-junction compensation assumes its die and the thermocouple terminals are
   at the same temperature — a thermal gradient across the enclosure introduces
   measurement error. Neither is quantified. **[unverified]**
@@ -208,6 +358,23 @@ Consequences worth recording:
 
 microSD slot and light sensor **[spec]**, and the NeoPixel, which is in any
 case enclosed and invisible — see above.
+
+**A third thermometer, on the I²C bus.** Scanning the bus finds two devices,
+not one: the MCP9601 at `0x67` and an **ADT7410 at `0x48`** **[observed]**,
+the PyPortal's own on-board temperature sensor. Its ID register (`0x0B`)
+reads `0xCB`, the part's manufacturer signature. Nothing in this firmware
+has ever read it, and no document here mentioned it before.
+
+It is worth knowing about because *The enclosure warms unevenly*, below,
+wants a thermometer that is neither the amplifier's cold junction nor the
+SAMD51 die, and this is one — on the controller board, a third point in the
+same box. It read 27.2 °C against a 23.3 °C cold junction and a 30.7 °C CPU
+die with the oven cold, which is the expected ordering. It is **not** a
+cavity reference and cannot bound the cold-junction compensation error
+(open question 4); for that the probe has to be in the oven. Note also that
+every sample taken so far returned exactly 27.0000 °C before drifting to
+27.1875 — so confirm it is actually converting before trusting it
+**[unverified]**.
 
 The speaker **is** used, for two sounds: a rising arpeggio when a profile
 finishes, and a falling tone pair, twice, on a fault or a preheat that timed
@@ -236,6 +403,19 @@ Over USB the board presents two interfaces:
   ```
   sudo mount -o ro,uid=$(id -u),gid=$(id -g) /dev/disk/by-label/CIRCUITPY /mnt/circuitpy
   ```
+
+The volume does not auto-mount on the bench Pi **[observed]**, which matters
+for `tools/release.py`: its shadow check tests `os.path.exists` against paths
+under `$TOASTER_MOUNT`, so with nothing mounted it finds nothing and reports
+"clean, nothing shadowing the frozen modules" without having looked. To check
+for real, ask the board instead. Its `sys.path` is `['', '/', '.frozen',
+'/lib']` **[observed]**, so anything named `oven` at the root of `CIRCUITPY`
+or under `/lib` is imported in preference to the frozen copy.
+
+Copies that would shadow the frozen modules are parked in `/.shadowed/` on the
+volume -- `oven` among them, alongside the Adafruit libraries **[observed]**.
+That directory is not on `sys.path`, so they are inert where they sit; moving
+one back to the root silently overrides the firmware.
 
 Opening the serial console does not reset the board. Toggling DTR at 1200 baud
 puts it into the UF2 bootloader, so avoid that unless reflashing is intended.
@@ -269,4 +449,12 @@ cleared it.
 4. How large is the cold-junction compensation error at peak? Bounding it
    needs a reference probe in the cavity (see *The enclosure warms
    unevenly*).
+5. How much lag and coast does the 3245's steel tip add? The step tests need
+   repeating on it. First figures from a real run, 2026-12-02: DIAGNOSTIC
+   fast (95 C peak) overshot to 100.25 C, against 98.8 C for the same
+   profile in simulation, so the steel tip is costing roughly 1.5 C of
+   extra coast on a shallow profile. A reflow profile climbs far harder and
+   has not been tried.
+6. Can the web UI be made to serve at all on this board? It is reachable
+   and has never answered a request; see *docs/network.md*.
 

@@ -23,7 +23,7 @@ are tagged so it is clear what rests on what:
 | MCU | ATSAMD51J20 **[observed]** |
 | USB ID | `239a:8036` **[observed]** |
 | Board UID | `FCC166805943385320202046141E04FF` **[observed]** |
-| CircuitPython | **8.0.5** (2023-03-31) **[observed]** |
+| CircuitPython | **8.0.5-dirty**, built 2026-10-30 **[observed]** -- a locally patched rebuild with `oven/` frozen in (see *docs/frozen-build.md*), not the upstream 8.0.5 of 2023-03-31 |
 | Serial | USB CDC console; enumerates as `Adafruit Industries LLC PyPortal` **[observed]** |
 | Mass storage | 8 MB FAT volume, label `CIRCUITPY` **[observed]** |
 
@@ -81,10 +81,13 @@ probe (Adafruit 270). **Everything measured in this document was measured on
 that pair**: the step tests, the coast, the latch-up and the enclosure
 temperatures. None of it has been repeated on the new parts yet.
 
-**The driver on the board must accept the MCP9601.** It checks the chip's
-device ID, and older releases of `adafruit_mcp9600` accept only the MCP9600's
-`0x40`. With one of those the firmware stops at boot with "Failed to find
-MCP9600". Install a current release from the bundle **[spec]**.
+**The driver on the board accepts the MCP9601 [observed].** It checks the
+chip's device ID, and older releases of `adafruit_mcp9600` accept only the
+MCP9600's `0x40`; with one of those the firmware stops at boot with "Failed to
+find MCP9600". The installed release is not one of those. The app gets past
+boot and returns probe readings, and `oven/hardware.py` refuses anything but
+the MCP9601's `0x41`, so the chip and the driver are both confirmed good. This
+closes one of the checks left open when the amplifier was swapped.
 
 **The firmware refuses an MCP9600.** `oven/hardware.py` reads the device ID
 itself and stops at boot unless it is the MCP9601's `0x41`. It reads the
@@ -138,6 +141,16 @@ That guard is a backstop, not the main defence. The disconnected probe put
 in sixty seconds — turns that into a trip in about eight seconds. The stall
 and frozen guards, which catch a probe reading a steady room temperature
 while the oven heats, run as they always have.
+
+**Verified on the board, 2026-12-02 [measured].** The persistence rule was
+flashed and then exercised against the real amplifier: the real supervisor,
+driven at the 4 Hz cadence with the relay held off. Over 357 conversions in
+two runs the open bit set on 24.4% and 23.5% of them and the short bit on
+2.5%, with a longest unbroken run of *open* of 2 -- the same picture as the
+bench figures above. Nothing latched, no step was blind, no step refused
+heat, and the miss budget stayed untouched at 0 of 8. The firmware this
+replaced read the same bit as an instant latching trip, and faulted the oven
+within a second of every acknowledgement.
 
 **The probe's tip is its junction.** The 3245's junction is bonded to the
 stainless tip, so the tip is electrically part of the thermocouple. If it
@@ -339,6 +352,19 @@ Over USB the board presents two interfaces:
   ```
   sudo mount -o ro,uid=$(id -u),gid=$(id -g) /dev/disk/by-label/CIRCUITPY /mnt/circuitpy
   ```
+
+The volume does not auto-mount on the bench Pi **[observed]**, which matters
+for `tools/release.py`: its shadow check tests `os.path.exists` against paths
+under `$TOASTER_MOUNT`, so with nothing mounted it finds nothing and reports
+"clean, nothing shadowing the frozen modules" without having looked. To check
+for real, ask the board instead. Its `sys.path` is `['', '/', '.frozen',
+'/lib']` **[observed]**, so anything named `oven` at the root of `CIRCUITPY`
+or under `/lib` is imported in preference to the frozen copy.
+
+Copies that would shadow the frozen modules are parked in `/.shadowed/` on the
+volume -- `oven` among them, alongside the Adafruit libraries **[observed]**.
+That directory is not on `sys.path`, so they are inert where they sit; moving
+one back to the root silently overrides the firmware.
 
 Opening the serial console does not reset the board. Toggling DTR at 1200 baud
 puts it into the UF2 bootloader, so avoid that unless reflashing is intended.

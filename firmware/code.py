@@ -430,8 +430,24 @@ class WebService(object):
             return self._change(kind, arg, start_response)
 
         if kind == "index":
-            runs = []
-            if self.logs:
+            def run_rows():
+                """One row's worth at a time, never a list of all of them.
+
+                This was a list, and at 107 bytes a run -- measured on the
+                board -- it was the last thing on this page that grew with
+                the oven's history. The log store evicts by BYTES, keeping
+                1 MB free, so nothing bounds the COUNT: at today's 36.7 kB
+                mean run the volume holds about 187, but a spell of short
+                or aborted runs raises the count without raising the
+                bytes, and 240 of them would have brought back the
+                MemoryError this page was just fixed for.
+
+                What remains is logs.runs() itself, which must list the
+                directory to order it. That cost is paid on every START
+                too, so the page is no longer what decides the limit.
+                """
+                if not self.logs:
+                    return
                 # Newest first: whoever loads this page has almost always
                 # just finished a run and wants that one.
                 for name in reversed(self.logs.runs()):
@@ -440,10 +456,10 @@ class WebService(object):
                     # started_at is what it wrote before 2026-09-08. Both,
                     # or the older runs lose their dates -- which is
                     # exactly what happened.
-                    runs.append((name, self.logs.size(name),
-                                 head.get("started_at_epoch")
-                                 or head.get("started_at"),
-                                 head.get("profile")))
+                    yield (name, self.logs.size(name),
+                           head.get("started_at_epoch")
+                           or head.get("started_at"),
+                           head.get("profile"))
             # Name and filename: the filename makes each one a link to the
             # profile itself, which is the only description of the format
             # that cannot drift from the format.
@@ -473,7 +489,7 @@ class WebService(object):
             # of September, 45 kB at 63, against about 36 kB free. That is
             # why the page stopped answering while every other route on
             # this server kept working.
-            return webapp.index_parts(runs, profiles, warning=warning)
+            return webapp.index_parts(run_rows(), profiles, warning=warning)
 
         if kind == "put-profile":
             body = None
@@ -485,14 +501,14 @@ class WebService(object):
                       % environ.get("CONTENT_LENGTH"))
                 length = 0
             if length > webapp.MAX_PROFILE_BYTES:
-                page = webapp.result_page(
+                page = webapp.result_parts(
                     "Too big",
                     "That is %d bytes and the limit is %d. The body is not "
                     "read at all past the limit, so nothing was written."
                     % (length, webapp.MAX_PROFILE_BYTES), ok=False)
                 start_response("413 Payload Too Large",
                                [("Content-Type", "text/html")])
-                return [page.encode("utf-8")]
+                return page
             try:
                 stream = environ.get("wsgi.input")
                 body = stream.read(length) if stream and length else None
@@ -504,23 +520,23 @@ class WebService(object):
 
             filename, data, rest = webapp.accept_profile(body, Profile.from_dict)
             if filename is None:
-                page = webapp.result_page("Not kept", rest, ok=False)
+                page = webapp.result_parts("Not kept", rest, ok=False)
                 start_response("400 Bad Request",
                                [("Content-Type", "text/html")])
-                return [page.encode("utf-8")]
+                return page
 
             # The device can only write to its own filesystem when it owns
             # it, which is when no host is attached. Saying so beats an
             # OSError 30 that reads like a broken oven.
             if not storage_is_writable():
-                page = webapp.result_page(
+                page = webapp.result_parts(
                     "Cannot write",
                     "The oven does not own its filesystem right now, which "
                     "happens while it is plugged into a computer. Unplug it "
                     "and send this again.", ok=False)
                 start_response("409 Conflict",
                                [("Content-Type", "text/html")])
-                return [page.encode("utf-8")]
+                return page
 
             # A new version, never an overwrite: the slug filename only
             # decides which profile this is when no listed profile already
@@ -528,24 +544,24 @@ class WebService(object):
             filename, version = profilestore.new_version_filename(
                 self.profiles_ref[1], data.get("name", ""), filename)
             if profilestore.reserved(self.profiles_ref[1], filename):
-                page = webapp.result_page(
+                page = webapp.result_parts(
                     "Not kept", "%s is the diagnostic profile's name; give "
                     "this one another." % data.get("name", filename), ok=False)
                 start_response("400 Bad Request",
                                [("Content-Type", "text/html")])
-                return [page.encode("utf-8")]
+                return page
             path = "%s/%s" % (webapp.PROFILE_DIR, filename)
             try:
                 handle = open(path, "w")
                 handle.write(json.dumps(data))
                 handle.close()
             except Exception as e:
-                page = webapp.result_page(
+                page = webapp.result_parts(
                     "Not kept", "could not write %s (%r)" % (filename, e),
                     ok=False)
                 start_response("500 Internal Server Error",
                                [("Content-Type", "text/html")])
-                return [page.encode("utf-8")]
+                return page
 
             # The catalogue is read at startup, so a profile written now is
             # invisible until it is read again.
@@ -567,11 +583,11 @@ class WebService(object):
             if archived:
                 detail += (" It is archived, so it is not offered at the "
                            "oven until you unarchive it.")
-            page = webapp.result_page(
+            page = webapp.result_parts(
                 "Version %d added" % version if version > 1 else "Added",
                 detail, rest)
             start_response("200 OK", [("Content-Type", "text/html")])
-            return [page.encode("utf-8")]
+            return page
 
         if kind == "status":
             start_response("200 OK", [("Content-Type", "text/plain")])
@@ -601,8 +617,7 @@ class WebService(object):
 
         def reply(status, heading, detail, ok):
             start_response(status, [("Content-Type", "text/html")])
-            return [webapp.result_page(heading, detail, ok=ok)
-                    .encode("utf-8")]
+            return webapp.result_parts(heading, detail, ok=ok)
 
         if not storage_is_writable():
             return reply("409 Conflict", "Cannot write",

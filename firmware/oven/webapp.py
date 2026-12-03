@@ -233,20 +233,42 @@ def accept_profile(body, loader):
     return (filename, data, warnings)
 
 
+def result_parts(heading, detail, warnings=(), ok=True):
+    """What the browser gets back after an upload, in pieces.
+
+    Fixed size -- it lists nothing -- but 2230 bytes of it, and it was
+    built as one string. That is the allocation that broke this page in
+    September, and the largest free block on this heap has been measured
+    at 1616 bytes after a run. A constant that happens to sit under the
+    limit today is not the same as a safe one, and every POST route
+    (upload, archive, delete) answers with this.
+    """
+    yield ("<!doctype html><meta charset=utf-8>"
+           "<meta name=viewport content='width=device-width,initial-scale=1'>"
+           "<title>Taeron Reflow Oven</title><style>")
+    yield _STYLE_A
+    yield _STYLE_B
+    yield _STYLE_C
+    yield "</style><h1>Taeron Reflow Oven</h1>"
+    yield "<h2>" + _html_escape(heading) + "</h2>"
+    yield "<div class=" + ("s" if ok else "w") + ">"
+    yield _html_escape(detail) + "</div>"
+    first = True
+    for w in warnings:
+        if first:
+            yield "<h2>Worth knowing</h2><ul>"
+            first = False
+        yield "<li>" + _html_escape(w) + "</li>"
+    if not first:
+        yield "</ul>"
+    yield ("<div class=s style='margin-top:24px'>"
+           "<a href='/'>Back to the oven</a></div>")
+
+
 def result_page(heading, detail, warnings=(), ok=True):
-    """What the browser gets back after an upload."""
-    items = "".join("<li>" + _html_escape(w) + "</li>" for w in warnings)
-    return ("<!doctype html><meta charset=utf-8>"
-            "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<title>Taeron Reflow Oven</title><style>" + _STYLE_A + _STYLE_B
-            + _STYLE_C + "</style>"
-            "<h1>Taeron Reflow Oven</h1>"
-            "<h2>" + _html_escape(heading) + "</h2>"
-            "<div class=" + ("s" if ok else "w") + ">"
-            + _html_escape(detail) + "</div>"
-            + ("<h2>Worth knowing</h2><ul>" + items + "</ul>" if items else "")
-            + "<div class=s style='margin-top:24px'>"
-            "<a href='/'>Back to the oven</a></div>")
+    """The whole of result_parts() as one string. Tests and callers that
+    want the page itself; the server is given the pieces."""
+    return "".join(result_parts(heading, detail, warnings, ok))
 
 
 def _row(run):
@@ -301,11 +323,18 @@ def index_parts(runs, profiles, warning=None):
     yield ("<h2>Runs</h2><table>"
            "<tr><th>Run</th><th>Date</th><th>Time (PT)</th>"
            "<th>Profile</th><th class=n>Size</th></tr>")
-    if runs:
-        for r in runs:
-            yield _row(r)
+    # Taken as an iterator, so the caller can generate rows instead of
+    # handing over a list of every run. "Is it empty?" is the only thing
+    # a list gave that an iterator does not, and the first row answers
+    # it: for/else runs the else only when the loop never broke.
+    runs = iter(runs)
+    for first in runs:
+        yield _row(first)
+        break
     else:
         yield "<tr><td colspan=5 class='q'>no runs recorded yet</td></tr>"
+    for r in runs:
+        yield _row(r)
     yield ("</table><h2>Profiles</h2>"
                "<div class=s>Open one to see exactly what a profile looks "
                "like -- it is the same format the box below takes. The "
@@ -319,7 +348,11 @@ def index_parts(runs, profiles, warning=None):
     # function exists to avoid.
     managed = False
     plain = []
+    # Counted rather than tested, for the same reason as the runs above:
+    # profiles may arrive as an iterator, and an iterator is always true.
+    seen = 0
     for entry in profiles:
+        seen += 1
         # A bare name, (name, filename), or a full entry from
         # profile_entry(). The filename is what makes the entry a link to
         # the real thing, which is the only format documentation that
@@ -338,7 +371,7 @@ def index_parts(runs, profiles, warning=None):
                          % (_html_escape(filename), _html_escape(name)))
         else:
             plain.append("<li>" + _html_escape(name) + "</li>")
-    if plain or not profiles:
+    if plain or not seen:
         yield "<ul>"
         for piece in (plain or ["<li>none</li>"]):
             yield piece

@@ -379,11 +379,31 @@ largest single allocation is now 888 bytes and does not move:
 | 63 | 888 bytes |
 | 500 | 888 bytes |
 
-**What still scales.** `code.py` builds the `runs` list in full before
-streaming begins -- one tuple per run, read from each log's header. That
-is far smaller than the page was, but it is not constant, so a few
-thousand runs would bring this back. Making it lazy means teaching
-`index_parts()` to take an iterator it cannot test for emptiness, which
-is worth doing when the run count makes it worth doing and not before.
+**The row list went too, 2026-12-03.** Streaming the page left one
+term still growing: `code.py` built a tuple per run before streaming
+began, measured on the board at **107.2 bytes a run**. Nothing bounded
+that, because the log store evicts by BYTES -- it keeps 1 MB free -- and
+memory is spent per RUN. At the 36.7 kB mean run of 2026-12-03 the
+volume holds about 187 runs, which fit; but a spell of short or aborted
+runs raises the count without raising the bytes, and about 240 would
+have brought the MemoryError back. The margin was a mean run size of
+29 kB against an actual 36.7 kB, which is not much.
+
+`index_parts()` now takes runs as an iterator and `code.py` generates
+rows as it reads log headers, so one row is alive at a time (272 bytes,
+measured). What is left is `logs.runs()`, which must list the directory
+to order it newest-first: **55.1 bytes a run, measured**, roughly half
+what it was. The failure point moves from about 240 runs to about 465,
+which the volume could only hold if the mean run fell to 14.7 kB.
+
+That remainder is also paid on every START, inside `_make_room()`, so
+the page is no longer what decides the limit. If the name list ever does
+become the problem it will break starting a run before it breaks viewing
+one, which is a louder failure and a different fix.
+
+`result_page()`, which every POST route answers with, was also a single
+2230-byte string -- fixed size, but exactly the allocation that broke
+this page in September, against a largest free block measured at 1616
+bytes after a run. It is `result_parts()` now, largest piece 888 bytes.
 
 The SPI deaths described above are a separate, still-undiagnosed fault.

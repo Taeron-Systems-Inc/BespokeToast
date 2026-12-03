@@ -163,6 +163,34 @@ block, by leakage, by humidity. **That the temperature channel reads
 flawlessly through the very same connection is the point:** the EMF path
 tolerates what the VSENSE divider does not.
 
+#### Confirmed: it was the terminal block, 2026-12-03 [measured]
+
+The leads were re-landed in the terminal block and the same measurement
+repeated, 715 conversions:
+
+| | before reseating | after reseating |
+|---|---|---|
+| conversions asserting a fault | 97.4% | **28.5%** |
+| open and short on the same conversion | 67.1% | **0.0%** |
+| longest unbroken run | 95 | **3** |
+| longest clean gap | 1 | **9** |
+
+So the catastrophic case was contact resistance at the terminal block, not
+the divider, and **the 5165 needs no rework**. The board returned to the
+21-25% open and 1-3% short it has always shown.
+
+**The both-bits rate is a connection tester.** Open and short together is
+impossible, so any reading of it above zero is the divider being driven
+somewhere it should not go. It ran at 67.1% on a bad joint and 0.0% on a
+good one, while the temperature channel read correctly throughout and said
+nothing about either. That is the one thing these bits are good for, and
+it is worth checking after any work on the probe wiring.
+
+It does not change what the firmware does. A healthy, properly landed
+probe still asserts open on a quarter of conversions in runs of up to
+three, so the bits are still no basis for a trip -- only less wildly wrong
+than they were.
+
 **So the firmware does not act on these bits at all.** They never trip and
 they never cost a reading; see `_ADVISORY_SENSOR_FAULTS` in
 *firmware/oven/safety.py*. They are not a backstop that was weakened, they

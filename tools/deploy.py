@@ -17,6 +17,16 @@ record a run. So every deploy leaves the oven unable to log, and --standalone
 is how it is given back. Forgetting that is not loud: the oven runs perfectly
 and simply keeps no record, which is only discovered when someone goes
 looking for the log afterwards.
+
+A deploy also PRUNES profiles/: any profile on the board that this
+repository does not ship is taken off, because a stale profile is not
+inert -- it is offered to whoever is standing at the oven choosing one.
+That includes profiles uploaded through the oven's own web page, which
+live nowhere else. Since 2026-12-03 each one is copied to
+~/.bespoketoast/removed-profiles/<timestamp>/ before it is removed, so
+pruning is reversible; before that date it was not, and three uploaded
+profiles had to be rebuilt from the target column of their run logs. See
+data/recovered-profiles/.
 """
 import hashlib
 import os
@@ -64,6 +74,52 @@ def files():
 # board -- and a stale profile is not inert, it is offered to whoever is
 # choosing one. Sn63Pb37 for a paste nobody stocks, and Hold 150 C, which
 # sits above the liquidus of both low-temp pastes.
+REMOVED = os.path.expanduser("~/.bespoketoast/removed-profiles")
+
+
+def archive_before_removing(dest, rel, store=REMOVED):
+    """Copy a profile off the board before deleting it. Path kept, or None.
+
+    Pruning profiles/ is deliberate and stays: a profile the repository
+    does not have is offered at the oven anyway, and that is how a paste
+    nobody stocks, or a Hold 150 C above both low-temp liquidus points,
+    stayed on the picker after the shipped set was cut.
+
+    What that rule did not know about is the web page, which came later
+    and invites people to upload profiles straight to the oven. Those
+    exist nowhere else. On 2026-12-03 a deploy removed three of them --
+    two desiccant bakes and a TS391SNL variant, one of them with nine runs
+    behind it -- and they could not be undeleted: the volume had already
+    reused all but the last cluster of one file. They had to be rebuilt
+    from the target column of their own run logs, which worked, but only
+    because those runs existed.
+
+    The oven's own web page will not delete a profile until it has been
+    downloaded. Deploy now holds itself to the same rule. Taking the
+    profile off the board is still the right thing; destroying the only
+    copy of it is not.
+
+    False means the copy failed and the caller should stop rather than
+    delete. None means there was nothing worth archiving.
+    """
+    if not rel.startswith("profiles/"):
+        return None
+    src = os.path.join(dest, rel)
+    if not os.path.isfile(src):
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    into = os.path.join(store, stamp)
+    try:
+        os.makedirs(into, exist_ok=True)
+        out = os.path.join(into, os.path.basename(rel))
+        shutil.copy2(src, out)
+        return out
+    except OSError as e:
+        print("!! refusing to remove %s: could not archive it first (%r)"
+              % (rel, e))
+        return False
+
+
 def frozen_imports(path):
     """(module, name) pairs code.py imports from oven/.
 
@@ -551,11 +607,16 @@ def main(argv):
         return 0
 
     for rel in orphans:
+        kept = archive_before_removing(dest, rel)
+        if kept is False:
+            return 1
         try:
             os.remove(os.path.join(dest, rel))
         except OSError as e:
             print("!! could not remove %s (%r)" % (rel, e))
             return 1
+        if kept:
+            print("    kept a copy at %s" % kept)
 
     for src, rel in changed:
         dst = os.path.join(dest, rel)

@@ -331,9 +331,9 @@ def test_the_page_is_built_in_pieces_small_enough_for_the_heap():
     could not always find: the service caught the MemoryError, restarted,
     and answered one request in four. Measured on the oven."""
     from oven.webapp import index_parts
-    parts = index_parts(
+    parts = list(index_parts(
         [("0003-a.csv", 35730, "2026-09-03T01-19-09Z", "TS391SNL")],
-        ["TS391SNL", "TS391LT", "NC191LTA10", "Bake 125 °C"])
+        ["TS391SNL", "TS391LT", "NC191LTA10", "Bake 125 °C"]))
     assert len(parts) > 5, "it is still being built as one lump"
     biggest = max(len(p) for p in parts)
     assert biggest < 1600, (
@@ -345,6 +345,87 @@ def test_the_pieces_are_the_page():
     from oven.webapp import index_parts, index_page
     runs = [("0001-a.csv", 10, None, "X")]
     assert "".join(index_parts(runs, ["A"])) == index_page(runs, ["A"])
+
+
+def test_the_index_is_streamed_and_not_materialised():
+    """A list of pieces is still the whole page in memory at once.
+
+    That was the bug: code.py then encoded the list into a second list,
+    so the peak was twice the page. The page is a row per run, so it grew
+    with the oven's history -- 34 kB at the 26 runs of September, 45 kB
+    at 63, against about 36 kB free -- and the index stopped answering
+    while every other route on the same server kept working.
+    """
+    from oven.webapp import index_parts
+    parts = index_parts([("0001-a.csv", 10, None, "X")], ["A"])
+    assert iter(parts) is parts, "index_parts must stay lazy"
+    assert next(parts).startswith("<!doctype html>")
+
+
+def test_the_index_takes_runs_as_an_iterator():
+    """So code.py can generate rows instead of listing every run.
+
+    The list was 107 bytes a run, measured on the board, and the log
+    store evicts by bytes rather than by count -- so a spell of short
+    runs raises the count without raising the bytes, and nothing bounded
+    it.
+    """
+    from oven.webapp import index_parts, index_page
+    runs = [("0001-a.csv", 10, None, "X"), ("0002-b.csv", 20, None, "Y")]
+    streamed = "".join(index_parts(iter(runs), ["A"]))
+    assert streamed == index_page(runs, ["A"])
+    assert "0001-a.csv" in streamed and "0002-b.csv" in streamed
+
+
+def test_an_empty_run_iterator_still_says_so():
+    # The one thing a list gave that an iterator does not.
+    from oven.webapp import index_parts
+    assert "no runs recorded yet" in "".join(index_parts(iter([]), ["A"]))
+    assert "no runs recorded yet" not in "".join(
+        index_parts(iter([("0001-a.csv", 10, None, "X")]), ["A"]))
+
+
+def test_the_index_takes_profiles_as_an_iterator_too():
+    from oven.webapp import index_parts, index_page
+    profs = ["A", "B"]
+    assert ("".join(index_parts([], iter(profs)))
+            == index_page([], profs))
+    # an empty iterator is still "none", not a missing list
+    assert "<li>none</li>" in "".join(index_parts([], iter([])))
+
+
+def test_the_result_page_is_built_in_pieces():
+    """Fixed size, but 2230 bytes of it, and every POST route answers
+    with it. The largest free block here has been measured at 1616 bytes
+    after a run, and one oversized string is what broke this page in
+    September."""
+    from oven.webapp import result_parts, result_page
+    parts = result_parts("Kept", "it worked", warnings=["a", "b"])
+    assert iter(parts) is parts, "result_parts must stay lazy"
+    pieces = list(result_parts("Kept", "it worked", warnings=["a", "b"]))
+    assert len(pieces) > 5, "still one lump"
+    assert max(len(x) for x in pieces) < 1000, (
+        "largest piece is %d bytes" % max(len(x) for x in pieces))
+    assert "".join(pieces) == result_page("Kept", "it worked",
+                                          warnings=["a", "b"])
+
+
+def test_the_result_page_omits_the_warning_list_when_there_is_none():
+    from oven.webapp import result_page
+    assert "Worth knowing" not in result_page("Kept", "fine")
+    assert "Worth knowing" in result_page("Kept", "fine", warnings=["w"])
+
+
+def test_the_index_costs_the_same_at_any_history():
+    from oven.webapp import index_parts
+
+    def biggest(n):
+        runs = [("%04d-run.csv" % i, 35730, None, "TS391SNL")
+                for i in range(n)]
+        return max(len(p) for p in index_parts(runs, ["A"]))
+
+    assert biggest(1000) == biggest(10), (
+        "the largest allocation must not grow with the number of runs")
 
 
 # -- the dates, which went missing for ten runs ----------------------------

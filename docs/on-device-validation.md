@@ -11,10 +11,10 @@ shows up as a difference rather than as a sentence nobody can check.
 
 ## What has actually been run
 
-Twenty-six logged runs, every one recorded to the oven's own storage with
-every control step. Two of those are a no-heat fixture that exercises the
-run-to-idle transition and proves nothing about heating. The runs the
-documentation rests on, and where they are:
+Sixty-three logged runs as of 2026-12-03, every one recorded to the
+oven's own storage with every control step. Two of those are a no-heat
+fixture that exercises the run-to-idle transition and proves nothing
+about heating. The runs the documentation rests on, and where they are:
 
     reflow, cold and hot starts   0020-0022   0.77-1.12 C rms heating phase
                                               data/plant-id/run-002*.csv
@@ -33,6 +33,19 @@ Every run passes its checks: peak, time above liquidus where there is one,
 both ramp limits, and time to peak where it applies.
 
 All of it was an **empty oven**. Nothing here was run with a board in it.
+
+**Everything above predates the probe change.** Runs 0001-0056 were
+measured on the MCP9600 and its bare-bead thermocouple. The oven now has
+an MCP9601 and a stainless-tipped 3245, which responds more slowly, so
+every lag and overshoot figure above is from a faster sensor than the one
+fitted. See *docs/hardware.md*.
+
+The one run since, 0063 on 2026-12-02, is `DIAGNOSTIC fast` on the new
+probe: commanded 95 C, peaked at 100.25 C against 98.8 C for the same
+profile in simulation, start to report in 543 s with no fault. That is
+one shallow profile and the only direct evidence about the new probe's
+coast. The step tests behind the cooling and ramp tables have not been
+repeated on it.
 
 ## The first bring-up, and why it was done that way
 

@@ -123,6 +123,51 @@ def test_a_profile_deleted_from_the_repository_is_removed_from_the_board(tmp_pat
     assert "profiles/ts391snl.json" not in gone
 
 
+def test_a_pruned_profile_is_archived_before_it_is_removed(tmp_path):
+    """Pruning is right; destroying the only copy is not.
+
+    The web page uploads profiles straight to the oven, where they exist
+    nowhere else, and it will not delete one until it has been
+    downloaded. Deploy had no such rule: on 2026-12-03 it removed three
+    uploaded profiles, one of them with nine runs behind it, and the
+    volume had already reused the clusters. They had to be rebuilt from
+    the target column of their own run logs.
+    """
+    dest = tmp_path / "CIRCUITPY"
+    (dest / "profiles").mkdir(parents=True)
+    (dest / "profiles" / "uploaded.json").write_text('{"name": "Uploaded"}')
+    store = tmp_path / "archive"
+
+    kept = deploy.archive_before_removing(
+        str(dest), "profiles/uploaded.json", store=str(store))
+
+    assert kept, "a profile must be copied off the board before removal"
+    assert open(kept).read() == '{"name": "Uploaded"}'
+    assert os.path.exists(dest / "profiles" / "uploaded.json"), (
+        "archiving must not be the removal itself")
+
+
+def test_only_profiles_are_archived_on_the_way_out(tmp_path):
+    # Everything else deploy prunes is a copy of a file in the repository,
+    # so there is nothing to lose and nothing to keep.
+    dest = tmp_path / "CIRCUITPY"
+    (dest / "lib").mkdir(parents=True)
+    (dest / "lib" / "stale.py").write_text("x")
+    assert deploy.archive_before_removing(
+        str(dest), "lib/stale.py", store=str(tmp_path / "a")) is None
+
+
+def test_a_profile_that_cannot_be_archived_is_not_removed(tmp_path):
+    # False, not None: the caller must stop rather than delete.
+    dest = tmp_path / "CIRCUITPY"
+    (dest / "profiles").mkdir(parents=True)
+    (dest / "profiles" / "uploaded.json").write_text("{}")
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory")
+    assert deploy.archive_before_removing(
+        str(dest), "profiles/uploaded.json", store=str(blocked)) is False
+
+
 def test_pruning_only_touches_directories_the_repository_owns(tmp_path):
     """wifi.json, the logs and boot_out.txt live on the board and must
     survive a deploy that has never heard of them."""

@@ -262,41 +262,61 @@ def _row(run):
 
 
 def index_parts(runs, profiles, warning=None):
-    """The page in pieces, smallest allocation first.
+    """The page in pieces, yielded one at a time, smallest allocation first.
 
-    Returned as a list rather than one string because one string is what
-    broke it: with the upload form the page reached 3.4 kB, and building
-    it asked the heap for a single 3304-byte block it could not always
-    find. The service caught the MemoryError, stopped, restarted, and the
-    page answered one request in four. The log download has streamed in
-    512-byte pieces since it hit the same wall; this is the same fix.
+    A generator rather than a list, and that is the whole point. One
+    string was the first thing that broke this: with the upload form the
+    page reached 3.4 kB and building it asked the heap for a single
+    3304-byte block it could not always find. Returning a list of pieces
+    fixed that allocation and left a bigger one in place -- every piece of
+    the page alive at once, and in code.py a second list of the same
+    pieces encoded to bytes, so the peak was twice the page.
+
+    That peak grows with the number of runs, because every run is a row.
+    At the 26 runs of 2026-09-16 the page was 17 kB and the doubled peak
+    34 kB, which fit. At 63 runs it is 22 kB and 45 kB, which does not:
+    the board has about 36 kB free at best. The service caught the
+    MemoryError -- raised, by then, for as little as 160 bytes -- stopped,
+    restarted, and never served the page again.
+
+    Yielding holds one piece at a time, so the page costs the same whether
+    the oven has ten runs or a thousand. This is what logstore.chunks()
+    has always done for run logs; code.py hands this straight to the WSGI
+    server, which encodes each piece as it sends it.
 
     No state and no selected profile at the top. Both were there and both
     were removed: this page only ever serves while the oven is idle, so
     "idle" told nobody anything, and the selected profile cannot be
     changed or started from here, so it was decoration.
     """
-    out = ["<!doctype html><meta charset=utf-8>"
+    yield ("<!doctype html><meta charset=utf-8>"
            "<meta name=viewport content='width=device-width,initial-scale=1'>"
-           "<title>Taeron Reflow Oven</title><style>", _STYLE_A, _STYLE_B,
-           _STYLE_C, "</style><h1>Taeron Reflow Oven</h1>"]
+           "<title>Taeron Reflow Oven</title><style>")
+    yield _STYLE_A
+    yield _STYLE_B
+    yield _STYLE_C
+    yield "</style><h1>Taeron Reflow Oven</h1>"
     if warning:
-        out.append("<div class=w>" + _html_escape(warning) + "</div>")
-    out.append("<h2>Runs</h2><table>"
-               "<tr><th>Run</th><th>Date</th><th>Time (PT)</th>"
-               "<th>Profile</th><th class=n>Size</th></tr>")
+        yield "<div class=w>" + _html_escape(warning) + "</div>"
+    yield ("<h2>Runs</h2><table>"
+           "<tr><th>Run</th><th>Date</th><th>Time (PT)</th>"
+           "<th>Profile</th><th class=n>Size</th></tr>")
     if runs:
         for r in runs:
-            out.append(_row(r))
+            yield _row(r)
     else:
-        out.append("<tr><td colspan=5 class='q'>no runs recorded yet</td></tr>")
-    out.append("</table><h2>Profiles</h2>"
+        yield "<tr><td colspan=5 class='q'>no runs recorded yet</td></tr>"
+    yield ("</table><h2>Profiles</h2>"
                "<div class=s>Open one to see exactly what a profile looks "
                "like -- it is the same format the box below takes. The "
                "newest version of each is the one the oven runs. Archived "
                "profiles are kept here but not offered at the oven. Delete "
                "stays greyed out until you have downloaded, from this page, "
                "what it would delete.</div>")
+    # The plain names are collected while the managed blocks stream past,
+    # because they belong after them on the page. There are nine profiles,
+    # not sixty-three runs, so holding that handful is not the cost this
+    # function exists to avoid.
     managed = False
     plain = []
     for entry in profiles:
@@ -306,7 +326,8 @@ def index_parts(runs, profiles, warning=None):
         # cannot go stale.
         if isinstance(entry, (tuple, list)) and len(entry) >= 4:
             managed = True
-            out.extend(_profile_block(*entry))
+            for piece in _profile_block(*entry):
+                yield piece
             continue
         if isinstance(entry, (tuple, list)):
             name, filename = entry[0], (entry[1] if len(entry) > 1 else None)
@@ -318,13 +339,15 @@ def index_parts(runs, profiles, warning=None):
         else:
             plain.append("<li>" + _html_escape(name) + "</li>")
     if plain or not profiles:
-        out.append("<ul>")
-        out.extend(plain or ["<li>none</li>"])
-        out.append("</ul>")
+        yield "<ul>"
+        for piece in (plain or ["<li>none</li>"]):
+            yield piece
+        yield "</ul>"
     if managed:
-        out.extend(_MANAGE)
-    out.extend(_UPLOAD)
-    return out
+        for piece in _MANAGE:
+            yield piece
+    for piece in _UPLOAD:
+        yield piece
 
 
 def profile_entry(name, stem, archived, versions):

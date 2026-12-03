@@ -329,43 +329,61 @@ is the co-processor intermittently not answering over SPI, not a network
 fault. It is self-healing, and the cost is a page that is unreachable for
 tens of seconds at a time. Undiagnosed.
 
-### It is worse than intermittent: no request has ever been served [measured]
+### Resolved: it was the index page outgrowing the heap [measured]
 
-Re-measured 2026-12-02 against the running app, from the Pi on the same
-wired network. The oven's address is **http://10.20.10.248/** (printed by
-the app at every boot; `10.20.10.153` in earlier notes is a different
-device entirely).
+The page stopped answering some time after September and the obvious
+reading -- "the web server is broken" -- was wrong. Every other route on
+the same server answers normally. Measured 2026-12-02 from the Pi:
 
-Every request behaves the same way. The TCP connection is accepted, no
-bytes come back, and curl times out. The app says why on its own console
-the moment the request arrives:
+| request | result |
+|---|---|
+| `GET /status` | 200, 30 bytes, 0.3 s |
+| `GET /nope` | 404, 9 bytes |
+| `GET /` | no response; `MemoryError` after 12 s |
+
+The oven is at **http://10.20.10.248/**. (`10.20.10.153`, in notes from
+this period, is an unrelated device.) When the index is requested the app
+prints its own diagnosis:
 
     # web: stopped serving (MemoryError('memory allocation failed, allocating 160 bytes',))
-    # web: http://10.20.10.248/ -- runs and profiles, while idle
 
-It then restarts the server and the next request repeats it exactly. So
-the failure is not the SPI flakiness above and it is not self-healing in
-any useful sense: the service is up, reachable and permanently unable to
-answer.
+A 160-byte failure looks absurd against ~36 kB free, and that is the
+clue: by the time the response headers are built the heap really is that
+empty, because the body is already in it twice.
 
-It is a memory problem, not a network one, and the margin is far smaller
-than the numbers first suggest:
+**What was happening.** `index_parts()` returned a list of pieces, and
+`code.py` then built a second list of the same pieces encoded to bytes.
+Both were alive, in full, before a single byte went to the socket. The
+index is a row per run, so that peak grew with the oven's history:
 
-| when | free | **largest contiguous block** |
+| runs | page | peak held (pieces + encoded) |
 |---|---|---|
-| fresh boot, idle | 37104 | **4800** |
-| after one DIAGNOSTIC fast run | 32736 | **1616** |
+| 26, as of 2026-09-16 | 17 kB | 34 kB |
+| 63, as of 2026-12-02 | 22 kB | **45 kB** |
 
-Serving one request needs more than the largest free block, even though
-the amount is small, because handling a socket allocates repeatedly while
-the heap is already in pieces. The same shortage is what makes the
-120-pixel logo fail after a run (`MemoryError allocating 3072 bytes`).
+Against about 36 kB free, 34 kB fit and 45 kB did not. **Nothing in the
+web code changed between those two dates. The data grew.** That is why it
+"worked in September": there were 26 runs then and 63 now. The service
+had been quietly spending its whole heap on the page for weeks and
+crossed the line somewhere in between.
 
-Freezing `oven/` into the image already bought about 42 kB (see
-*docs/frozen-build.md*) and it was not enough. Fixing this means spending
-less, not finding more: writing a fixed response straight to the socket
-instead of going through `adafruit_esp32spi_wsgiserver`, which builds the
-reply in memory first. Until then the web UI should be treated as absent,
-and the USB console is the only interface.
+**The fix is to stream it.** `index_parts()` is now a generator and
+`code.py` hands it straight to the WSGI server, which encodes each piece
+as it sends -- exactly what `logstore.chunks()` has always done for run
+logs, on the same server, which is why log downloads never broke. The
+largest single allocation is now 888 bytes and does not move:
 
-**[measured]** on the 2026-12-02 build.
+| runs | largest single allocation |
+|---|---|
+| 26 | 888 bytes |
+| 63 | 888 bytes |
+| 500 | 888 bytes |
+
+**What still scales.** `code.py` builds the `runs` list in full before
+streaming begins -- one tuple per run, read from each log's header. That
+is far smaller than the page was, but it is not constant, so a few
+thousand runs would bring this back. Making it lazy means teaching
+`index_parts()` to take an iterator it cannot test for emptiness, which
+is worth doing when the run count makes it worth doing and not before.
+
+The SPI deaths described above are a separate, still-undiagnosed fault.

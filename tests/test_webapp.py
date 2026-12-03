@@ -331,9 +331,9 @@ def test_the_page_is_built_in_pieces_small_enough_for_the_heap():
     could not always find: the service caught the MemoryError, restarted,
     and answered one request in four. Measured on the oven."""
     from oven.webapp import index_parts
-    parts = index_parts(
+    parts = list(index_parts(
         [("0003-a.csv", 35730, "2026-09-03T01-19-09Z", "TS391SNL")],
-        ["TS391SNL", "TS391LT", "NC191LTA10", "Bake 125 °C"])
+        ["TS391SNL", "TS391LT", "NC191LTA10", "Bake 125 °C"]))
     assert len(parts) > 5, "it is still being built as one lump"
     biggest = max(len(p) for p in parts)
     assert biggest < 1600, (
@@ -345,6 +345,33 @@ def test_the_pieces_are_the_page():
     from oven.webapp import index_parts, index_page
     runs = [("0001-a.csv", 10, None, "X")]
     assert "".join(index_parts(runs, ["A"])) == index_page(runs, ["A"])
+
+
+def test_the_index_is_streamed_and_not_materialised():
+    """A list of pieces is still the whole page in memory at once.
+
+    That was the bug: code.py then encoded the list into a second list,
+    so the peak was twice the page. The page is a row per run, so it grew
+    with the oven's history -- 34 kB at the 26 runs of September, 45 kB
+    at 63, against about 36 kB free -- and the index stopped answering
+    while every other route on the same server kept working.
+    """
+    from oven.webapp import index_parts
+    parts = index_parts([("0001-a.csv", 10, None, "X")], ["A"])
+    assert iter(parts) is parts, "index_parts must stay lazy"
+    assert next(parts).startswith("<!doctype html>")
+
+
+def test_the_index_costs_the_same_at_any_history():
+    from oven.webapp import index_parts
+
+    def biggest(n):
+        runs = [("%04d-run.csv" % i, 35730, None, "TS391SNL")
+                for i in range(n)]
+        return max(len(p) for p in index_parts(runs, ["A"]))
+
+    assert biggest(1000) == biggest(10), (
+        "the largest allocation must not grow with the number of runs")
 
 
 # -- the dates, which went missing for ten runs ----------------------------

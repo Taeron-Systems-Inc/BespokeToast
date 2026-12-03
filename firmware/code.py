@@ -460,12 +460,20 @@ class WebService(object):
             if not clock_is_set():
                 warning = ("This oven's clock is not set, so the dates "
                            "below are not to be trusted.")
-            # Returned in pieces, never as one string: the whole page is
-            # 3 kB and asking the heap for that in one block is what made
-            # it answer one request in four.
-            parts = webapp.index_parts(runs, profiles, warning=warning)
             start_response("200 OK", [("Content-Type", "text/html")])
-            return [piece.encode("utf-8") for piece in parts]
+            # Streamed, never materialised. index_parts() is a generator
+            # and it is handed over as one: the WSGI server encodes each
+            # piece as it sends it, exactly as it does for the log
+            # download above.
+            #
+            # This line used to be a list comprehension over a list, which
+            # held the whole page twice -- once as pieces and once encoded
+            # -- before a byte was sent. The page is a row per run, so
+            # that peak grew with the oven's history: 34 kB at the 26 runs
+            # of September, 45 kB at 63, against about 36 kB free. That is
+            # why the page stopped answering while every other route on
+            # this server kept working.
+            return webapp.index_parts(runs, profiles, warning=warning)
 
         if kind == "put-profile":
             body = None

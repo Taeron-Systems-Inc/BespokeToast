@@ -353,7 +353,7 @@ def test_the_managed_list_is_still_built_in_small_pieces():
     many = [profile_entry("Profile %d" % i, "p%d" % i, i % 2 == 0,
                           [(v, "p%d.v%d.json" % (i, v)) for v in range(1, 9)])
             for i in range(6)]
-    parts = index_parts([], many)
+    parts = list(index_parts([], many))
     biggest = max(len(p) for p in parts)
     assert biggest < 1600, "largest piece is %d bytes" % biggest
     assert "".join(parts) == index_page([], many)

@@ -110,14 +110,23 @@ def test_the_diagnostic_profile_is_not_offered_to_whoever_is_choosing():
 def test_every_shipped_profile_is_named_for_something_you_can_pick_up():
     """One profile per paste, named the way the syringe is labelled. The
     qualifiers went because they only existed to tell two curves for one
-    paste apart, and there are no longer two."""
+    paste apart, and there are no longer two.
+
+    The desiccant is the one job with two profiles, and it is two jobs:
+    sixteen hours is what the manufacturer asks, six is what fits in a day
+    with somebody in the shop. The name of each says which, because the
+    length is the only thing that tells them apart at the oven."""
     from oven.profile import for_operators
     names = sorted(r.name for r in scan(PROFILES))
-    assert names == ["Bake 125 °C", "DIAGNOSTIC fast", "NC191LTA10",
+    assert names == ["Bake 125 °C", "DIAGNOSTIC fast",
+                     "MIL-D-3464 I/II Desiccant, 16h",
+                     "MIL-D-3464 I/II Desiccant, 6h", "NC191LTA10",
                      "STEP 250 C", "TS391LT", "TS391SNL"], names
     # the two that are not pastes are not offered at the oven either
     offered = sorted(r.name for r in for_operators(scan(PROFILES)))
-    assert offered == ["Bake 125 °C", "NC191LTA10", "TS391LT", "TS391SNL"]
+    assert offered == ["Bake 125 °C", "MIL-D-3464 I/II Desiccant, 16h",
+                       "MIL-D-3464 I/II Desiccant, 6h", "NC191LTA10",
+                       "TS391LT", "TS391SNL"]
     for n in names:
         assert "this oven" not in n and "datasheet" not in n
 

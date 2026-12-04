@@ -25,8 +25,9 @@ That includes profiles uploaded through the oven's own web page, which
 live nowhere else. Since 2026-12-03 each one is copied to
 ~/.bespoketoast/removed-profiles/<timestamp>/ before it is removed, so
 pruning is reversible; before that date it was not, and three uploaded
-profiles had to be rebuilt from the target column of their run logs. See
-data/recovered-profiles/.
+profiles had to be rebuilt from the target column of their run logs. Two
+of them, the desiccant bakes, are shipped from specs now; the third was a
+second curve for a paste that already had one and was dropped.
 """
 import hashlib
 import os

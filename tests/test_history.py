@@ -92,3 +92,66 @@ def test_points_are_in_order():
 def test_it_refuses_a_bound_too_small_to_decimate():
     with pytest.raises(ValueError):
         History(max_points=2)
+
+
+# --- nothing is allocated mid-run ------------------------------------------
+
+def _run(h, seconds):
+    t = 0.0
+    while t <= seconds:
+        h.add(t, 20.0 + t / 10.0)
+        t += 0.25
+
+
+def test_halving_does_not_build_a_second_list():
+    """Run 0065: at 300 s the copy of the points to keep could not be
+    allocated, the buffer stayed over its bound, and every sample after it
+    failed the same way -- 106 times, with the chart frozen at the peak.
+    The list the chart holds must be the same object before and after, and
+    nothing may be made in between except the sample's own tuple."""
+    import gc
+    h = History(max_points=150, interval_s=2.0)
+    pts = h.points
+    _run(h, 298.0)
+    assert len(h) == 150 and h.decimations == 0
+    gc.collect()
+    gc.disable()
+    try:
+        before = len(gc.get_objects())
+        h.add(300.0, 50.0)          # the 151st: this is the halving
+        made = len(gc.get_objects()) - before
+    finally:
+        gc.enable()
+    assert h.decimations == 1 and len(h) == 76
+    assert h.points is pts, "the chart was handed a list that is now stale"
+    assert made <= 1, "halving made %d objects; only the new point may be" % made
+
+
+def test_halving_keeps_exactly_what_the_copying_version_kept():
+    for n in (150, 151, 37, 4):
+        h = History(max_points=n, interval_s=1.0)
+        want = [(float(i), float(i)) for i in range(n + 1)]
+        for t, v in want:
+            h.add(t, v)
+        keep = want[::2]
+        if keep[-1] != want[-1]:
+            keep.append(want[-1])
+        assert h.points == keep, "max_points=%d" % n
+
+
+def test_a_new_history_is_empty_although_its_slots_are_reserved():
+    h = History(max_points=150, interval_s=2.0)
+    assert len(h) == 0 and h.points == []
+    h.add(0.0, 21.0)
+    assert h.points == [(0.0, 21.0)]
+
+
+def test_a_long_run_and_a_second_run_stay_inside_the_same_list():
+    h = History(max_points=150, interval_s=2.0)
+    pts = h.points
+    _run(h, 16 * 3600.0)            # the 16 h desiccant bake
+    assert len(h) <= 150 and h.points is pts
+    assert h.points[0][0] == 0.0, "the start of the run was lost"
+    h.clear()
+    _run(h, 500.0)
+    assert h.points is pts and h.interval_s == 4.0

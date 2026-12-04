@@ -1,0 +1,26 @@
+{
+  "category": "bake",
+  "max_ramp_up_c_per_s": 2.0,
+  "name": "MIL-D-3464 I/II Desiccant, 6h",
+  "notes": "Six hours at 118.3 C (245 F) for MIL-D-3464 Type I/II desiccant in its bag. SHORTER THAN THE MANUFACTURER ASKS: the label says 16 hours at 245 F, and the 16h profile is that. This one exists because the oven is only run while someone is in the shop and most days that is not sixteen hours; it is accepted for some desiccant used internally, and whether it is enough for a given use is a judgement this profile does not make. The six hours are time at temperature; the climb and the cooling tail are on top of it. The climb is the one Bake 125 \u00b0C uses: 40% of what this oven can do, and the last ten degrees at 0.15 C/s, which is what keeps the approach from carrying past the setpoint with the desiccant still in its bag. This is not the part bake: that one is 125 C for moisture-sensitive components, this is 118.3 C for desiccant.",
+  "reference": "MIL-D-3464E Type I and II desiccant; the bag's own label reads 'Reactivation time in bag 16 hours at 245F'; https://www.desco.com/pdf/desiccantregeneration.pdf; curve generated from data/oven-characterisation.json",
+  "points": [
+    [0.0, 25.0],
+    [31.2, 26.9],
+    [51.8, 29.8],
+    [65.5, 33.2],
+    [79.0, 38.8],
+    [95.0, 47.5],
+    [118.5, 62.8],
+    [179.2, 106.3],
+    [182.2, 108.3],
+    [248.9, 118.3],
+    [21848.9, 118.3],
+    [21907.1, 108.3],
+    [21988.4, 97.2],
+    [22071.9, 87.1],
+    [22166.6, 77.8],
+    [22285.4, 68.6],
+    [22405.3, 60.0]
+  ]
+}

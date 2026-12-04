@@ -8,7 +8,8 @@ network, which is why what it cannot do matters as much as what it can.
 
 import pytest
 
-from oven.webapp import (MAX_PROFILE_BYTES, human_size, index_page, route,
+from oven.webapp import (MAX_PROFILE_BYTES, human_size, index_page,
+                         profiles_page, route,
                          run_id, safe_log_name, when)
 
 
@@ -19,7 +20,7 @@ RUN = ("0003-SAC305-this-oven.csv", 35730,
 def test_a_run_is_listed_by_when_it_happened_and_what_it_ran():
     """The four things someone came to the page for. The filename is not
     one of them -- it is an implementation detail of the log store."""
-    page = index_page([RUN], ["SAC305 (this oven)"])
+    page = index_page([RUN])
     assert "0003" in page
     assert "2026-09-02" in page      # UTC 01:19 is the previous evening here
     assert "18:19:09" in page
@@ -32,7 +33,7 @@ def test_the_page_does_not_report_a_state_that_is_always_the_same():
     """The web service only ever serves while the oven is idle, so saying
     so told nobody anything; and the selected profile cannot be changed or
     started from here. Both were on the page and both were removed."""
-    page = index_page([RUN], ["SAC305 (this oven)"])
+    page = index_page([RUN])
     assert "idle" not in page.lower()
     # the marker, not the word: the upload copy says a profile sent over
     # the network never becomes the selected one, which is worth saying
@@ -41,7 +42,7 @@ def test_the_page_does_not_report_a_state_that_is_always_the_same():
 
 
 def test_the_page_is_named_for_the_machine_it_is():
-    page = index_page([], [])
+    page = index_page([])
     assert "<title>Taeron Reflow Oven</title>" in page
     assert "BespokeToast" not in page
 
@@ -51,7 +52,7 @@ def test_a_run_written_before_the_clock_was_set_is_still_listed():
     run after a power cut has "monotonic+40" where its date should be, and
     it must not vanish from the page for it."""
     page = index_page([("0007-NC191-datasheet.csv", 812,
-                        "monotonic+40", "NC191LTA10 (datasheet)")], [])
+                        "monotonic+40", "NC191LTA10 (datasheet)")])
     assert "/logs/0007-NC191-datasheet.csv" in page
     assert ">0007<" in page
     assert ">?<" in page
@@ -61,15 +62,15 @@ def test_a_run_written_before_the_clock_was_set_is_still_listed():
 
 
 def test_a_run_with_no_header_at_all_still_offers_its_file():
-    page = index_page([("0009-mystery.csv", 30, None, None)], [])
+    page = index_page([("0009-mystery.csv", 30, None, None)])
     assert "/logs/0009-mystery.csv" in page
     assert ">0009<" in page
 
 
 def test_an_unset_clock_is_said_plainly_because_it_makes_dates_lies():
-    page = index_page([RUN], [], warning="This oven's clock is not set")
+    page = index_page([RUN], warning="This oven's clock is not set")
     assert "clock is not set" in page
-    assert "clock is not set" not in index_page([RUN], [])
+    assert "clock is not set" not in index_page([RUN])
 
 
 def test_sizes_are_readable_at_a_glance():
@@ -79,7 +80,7 @@ def test_sizes_are_readable_at_a_glance():
 
 
 def test_an_oven_with_no_runs_says_so_rather_than_showing_nothing():
-    assert "no runs recorded yet" in index_page([], ["SAC305"])
+    assert "no runs recorded yet" in index_page([])
 
 
 # The page used to carry a footer saying it could not start a run. It was
@@ -90,13 +91,13 @@ def test_an_oven_with_no_runs_says_so_rather_than_showing_nothing():
 
 
 def test_a_hostile_profile_name_cannot_inject_markup():
-    page = index_page([], ["<script>alert(1)</script>"])
+    page = profiles_page(["<script>alert(1)</script>"])
     assert "<script>alert" not in page
     assert "&lt;script&gt;" in page
 
 
 def test_a_hostile_run_name_cannot_inject_markup():
-    page = index_page([("<img src=x onerror=y>", 1, None, None)], [])
+    page = index_page([("<img src=x onerror=y>", 1, None, None)])
     assert "<img" not in page
     assert "&lt;img" in page
 
@@ -105,7 +106,7 @@ def test_a_hostile_profile_name_inside_a_run_cannot_inject_markup():
     """The profile column comes out of the log file's own header, which is
     a file this page will happily read from a volume anyone can write."""
     page = index_page([("0001-a.csv", 1, "2026-01-01T00-00-00Z",
-                        "<img src=x onerror=y>")], [])
+                        "<img src=x onerror=y>")])
     assert "<img" not in page
     assert "&lt;img" in page
 
@@ -113,7 +114,9 @@ def test_a_hostile_profile_name_inside_a_run_cannot_inject_markup():
 @pytest.mark.parametrize("path,kind", [
     ("/", "index"),
     ("/index.html", "index"),
-    ("/logs", "index"),
+    ("/logs", "runs"),
+    ("/runs", "runs"),
+    ("/profiles", "profiles"),
     ("/status", "status"),
     ("/logs/0001-a.csv", "log"),
     ("/nope", "not-found"),
@@ -195,7 +198,7 @@ def test_a_name_the_store_does_not_list_is_refused():
 def test_a_run_is_handled_by_its_number_not_its_filename():
     """0003 is short, unique, and already how the store names files. The
     filename is an implementation detail nobody needs to read."""
-    page = index_page([RUN], [])
+    page = index_page([RUN])
     assert ">0003</a>" in page
     assert "SAC305-this-oven.csv" not in page.replace(
         "/logs/0003-SAC305-this-oven.csv", "")
@@ -216,7 +219,7 @@ def test_an_unknown_time_is_a_question_mark_not_a_guess():
 
 
 def test_the_column_says_which_clock_it_is():
-    assert "Time (PT)" in index_page([], [])
+    assert "Time (PT)" in index_page([])
 
 
 # -- uploading a profile ----------------------------------------------------
@@ -302,7 +305,7 @@ def test_a_failed_warning_check_is_not_reported_as_clean():
 
 
 def test_the_page_offers_somewhere_to_send_one():
-    page = index_page([], ["TS391SNL"])
+    page = profiles_page(["TS391SNL"])
     assert "Send to the oven" in page
     assert "/profiles" in page
 
@@ -330,21 +333,22 @@ def test_the_page_is_built_in_pieces_small_enough_for_the_heap():
     3.4 kB and building it asked for a single 3304-byte block the heap
     could not always find: the service caught the MemoryError, restarted,
     and answered one request in four. Measured on the oven."""
-    from oven.webapp import index_parts
-    parts = list(index_parts(
-        [("0003-a.csv", 35730, "2026-09-03T01-19-09Z", "TS391SNL")],
-        ["TS391SNL", "TS391LT", "NC191LTA10", "Bake 125 °C"]))
-    assert len(parts) > 5, "it is still being built as one lump"
-    biggest = max(len(p) for p in parts)
-    assert biggest < 1600, (
-        "largest piece is %d bytes; the heap's largest free block has been "
-        "measured as low as 5 kB and fragments from there" % biggest)
+    from oven.webapp import index_parts, profiles_parts, runs_parts
+    run = [("0003-a.csv", 35730, "2026-09-03T01-19-09Z", "TS391SNL")]
+    for parts in (list(index_parts(run, total=1)), list(runs_parts(run)),
+                  list(profiles_parts(["TS391SNL", "TS391LT", "NC191LTA10",
+                                       "Bake 125 °C"]))):
+        assert len(parts) > 5, "it is still being built as one lump"
+        biggest = max(len(p) for p in parts)
+        assert biggest < 1600, (
+            "largest piece is %d bytes; the heap's largest free block has "
+            "been measured as low as 5 kB and fragments from there" % biggest)
 
 
 def test_the_pieces_are_the_page():
     from oven.webapp import index_parts, index_page
     runs = [("0001-a.csv", 10, None, "X")]
-    assert "".join(index_parts(runs, ["A"])) == index_page(runs, ["A"])
+    assert "".join(index_parts(runs)) == index_page(runs)
 
 
 def test_the_index_is_streamed_and_not_materialised():
@@ -357,7 +361,7 @@ def test_the_index_is_streamed_and_not_materialised():
     while every other route on the same server kept working.
     """
     from oven.webapp import index_parts
-    parts = index_parts([("0001-a.csv", 10, None, "X")], ["A"])
+    parts = index_parts([("0001-a.csv", 10, None, "X")])
     assert iter(parts) is parts, "index_parts must stay lazy"
     assert next(parts).startswith("<!doctype html>")
 
@@ -372,26 +376,26 @@ def test_the_index_takes_runs_as_an_iterator():
     """
     from oven.webapp import index_parts, index_page
     runs = [("0001-a.csv", 10, None, "X"), ("0002-b.csv", 20, None, "Y")]
-    streamed = "".join(index_parts(iter(runs), ["A"]))
-    assert streamed == index_page(runs, ["A"])
+    streamed = "".join(index_parts(iter(runs)))
+    assert streamed == index_page(runs)
     assert "0001-a.csv" in streamed and "0002-b.csv" in streamed
 
 
 def test_an_empty_run_iterator_still_says_so():
     # The one thing a list gave that an iterator does not.
     from oven.webapp import index_parts
-    assert "no runs recorded yet" in "".join(index_parts(iter([]), ["A"]))
+    assert "no runs recorded yet" in "".join(index_parts(iter([])))
     assert "no runs recorded yet" not in "".join(
-        index_parts(iter([("0001-a.csv", 10, None, "X")]), ["A"]))
+        index_parts(iter([("0001-a.csv", 10, None, "X")])))
 
 
 def test_the_index_takes_profiles_as_an_iterator_too():
-    from oven.webapp import index_parts, index_page
+    from oven.webapp import profiles_parts, profiles_page
     profs = ["A", "B"]
-    assert ("".join(index_parts([], iter(profs)))
-            == index_page([], profs))
+    assert ("".join(profiles_parts(iter(profs)))
+            == profiles_page(profs))
     # an empty iterator is still "none", not a missing list
-    assert "<li>none</li>" in "".join(index_parts([], iter([])))
+    assert "<li>none</li>" in "".join(profiles_parts(iter([])))
 
 
 def test_the_result_page_is_built_in_pieces():
@@ -422,7 +426,7 @@ def test_the_index_costs_the_same_at_any_history():
     def biggest(n):
         runs = [("%04d-run.csv" % i, 35730, None, "TS391SNL")
                 for i in range(n)]
-        return max(len(p) for p in index_parts(runs, ["A"]))
+        return max(len(p) for p in index_parts(runs))
 
     assert biggest(1000) == biggest(10), (
         "the largest allocation must not grow with the number of runs")
@@ -448,8 +452,7 @@ def test_a_run_from_an_oven_that_did_not_know_the_date_says_so():
 
 
 def test_the_dates_survive_a_round_trip_through_the_index():
-    page = index_page([("0015-Bake.csv", 100, "1789080336", "Bake 125 °C")],
-                      [])
+    page = index_page([("0015-Bake.csv", 100, "1789080336", "Bake 125 °C")])
     assert "2026-09-10" in page
     assert "15:45:36" in page
 
@@ -477,7 +480,7 @@ def test_posting_a_profile_is_still_a_different_thing_from_reading_one():
 
 
 def test_the_profile_list_links_to_the_profiles():
-    page = index_page([], [("TS391SNL", "ts391snl.json")])
+    page = profiles_page([("TS391SNL", "ts391snl.json")])
     assert "/profiles/ts391snl.json" in page
     assert "TS391SNL" in page
 
@@ -485,7 +488,7 @@ def test_the_profile_list_links_to_the_profiles():
 def test_a_bare_profile_name_still_works():
     """Callers that have only a name -- and every test written before the
     links existed -- must not break."""
-    page = index_page([], ["TS391SNL"])
+    page = profiles_page(["TS391SNL"])
     assert "TS391SNL" in page
     assert "/profiles/" not in page
 
@@ -493,7 +496,7 @@ def test_a_bare_profile_name_still_works():
 def test_the_page_says_what_a_profile_needs():
     """"There are no clues about the format" was the complaint, and it was
     fair: the box took JSON and said nothing about what JSON."""
-    page = index_page([], [])
+    page = profiles_page([])
     for field in ("name", "points", "liquidus_c", "category",
                   "tal_min_s", "cooling_assumes_open_door"):
         assert field in page, field
@@ -507,7 +510,7 @@ def test_the_page_offers_a_starting_point_that_is_a_valid_profile():
     here -- but the fields it names must be the ones the loader wants."""
     import re
     from oven.profile import Profile
-    page = index_page([], [])
+    page = profiles_page([])
     body = re.search(r"t\.value=JSON\.stringify\((\{.*?\}),null,1\)", page)
     assert body, "no template in the page"
     text = body.group(1)
@@ -519,3 +522,88 @@ def test_the_page_offers_a_starting_point_that_is_a_valid_profile():
     Profile.from_dict({"name": "t", "category": "reflow", "liquidus_c": 138,
                        "tal_min_s": 60, "tal_max_s": 90,
                        "points": json.loads(pts.group(1))})
+
+
+# --- three pages, because this radio sends 4 kB a second -------------------
+
+def _many(n):
+    return [("%04d-TS391SNL.csv" % i, 37000, "1789080336", "TS391SNL")
+            for i in range(n, 0, -1)]
+
+
+def test_the_front_page_is_the_same_size_however_long_the_oven_has_run():
+    """It was every run and every profile: 22 kB at 63 runs, six seconds at
+    the 4 kB/s measured on the board, and a row heavier with every run.
+    code.py hands it INDEX_RUNS rows and the count."""
+    from oven.webapp import INDEX_RUNS
+    at_63 = index_page(_many(63)[:INDEX_RUNS], total=63)
+    at_500 = index_page(_many(500)[:INDEX_RUNS], total=500)
+    assert abs(len(at_63) - len(at_500)) < 16, "only the count may differ"
+    assert len(at_63) < 5000, (
+        "the front page is %d bytes; at 4 kB/s that is over a second and a "
+        "quarter" % len(at_63))
+
+
+def test_the_front_page_says_there_are_more_runs_and_where():
+    from oven.webapp import INDEX_RUNS
+    page = index_page(_many(63)[:INDEX_RUNS], total=63)
+    assert "The newest %d." % INDEX_RUNS in page
+    assert "<a href='/runs'>All 63 runs</a>" in page
+    assert "0063" in page and "0044" in page and "0043" not in page
+
+
+def test_the_front_page_does_not_offer_more_runs_when_it_shows_them_all():
+    assert "/runs" not in index_page(_many(3), total=3)
+    assert "/runs" not in index_page([], total=0)
+    assert "/runs" not in index_page(_many(3))
+
+
+def test_every_run_is_still_one_link_away():
+    from oven.webapp import runs_page
+    page = runs_page(_many(63))
+    assert page.count("<a href='/logs/") == 63
+    assert "<a href='/'>" in page, "no way back to the front page"
+    assert "no runs recorded yet" in runs_page([])
+
+
+def test_the_unset_clock_warning_is_on_both_pages_that_show_dates():
+    from oven.webapp import runs_page
+    assert "clock is not set" in runs_page([RUN], warning="clock is not set")
+    assert "clock is not set" in index_page([RUN], warning="clock is not set")
+
+
+def test_the_profiles_are_a_page_of_their_own_and_the_front_page_links_it():
+    front = index_page([RUN], total=1)
+    assert "<a href='/profiles'>" in front
+    assert "Add or replace a profile" not in front
+    assert "<textarea" not in front and "<script" not in front
+    page = profiles_page(["TS391SNL"])
+    assert "Add or replace a profile" in page
+    assert "<a href='/'>" in page, "no way back to the front page"
+    assert "<h2>Runs</h2>" not in page
+
+
+def test_a_page_of_runs_does_not_carry_the_profile_pages_stylesheet():
+    """A kilobyte of rules for a form that is not on the page is a quarter
+    of a second on every load."""
+    from oven.webapp import result_page, runs_page
+    for page in (index_page([RUN]), runs_page([RUN]),
+                 result_page("Kept", "fine", warnings=["w"])):
+        assert "textarea{" not in page and "button.del{" not in page
+        assert ".s{" in page and ".w{" in page and "ul{" in page
+    assert "textarea{" in profiles_page([])
+    assert "button.del{" in profiles_page([])
+
+
+def test_a_result_leads_back_to_the_profiles_it_changed():
+    """Everything that answers with a result page is a change to a
+    profile, so that is where whoever made it wants to be next."""
+    from oven.webapp import result_page
+    page = result_page("Added", "kept it")
+    assert "<a href='/profiles'>" in page and "<a href='/'>" in page
+
+
+def test_reading_the_profile_page_and_posting_to_it_are_different_things():
+    assert route("GET", "/profiles") == ("profiles", None)
+    assert route("HEAD", "/profiles") == ("profiles", None)
+    assert route("POST", "/profiles") == ("put-profile", None)

@@ -106,6 +106,35 @@ hold, mean +0.141 C, no drift, peak 125.9 C. The enclosure's cold junction
 reaches 48.1 C against a 70 C fault -- this is the longest soak the oven
 does and it has around 20 C of headroom.
 
+## MIL-D-3464 I/II Desiccant, 6h and 16h
+
+Reactivating bagged desiccant: 118.3 C, which is the 245 F on the bag's
+own label ("Reactivation time in bag 16 hours at 245F"). Not the part
+bake above -- a different temperature for a different job, and the shop
+does both.
+
+Two profiles because there are two days. Sixteen hours is what the
+manufacturer asks. The oven is only run while somebody is in the shop,
+and most days that is not sixteen hours, so the six-hour profile exists
+for those; it is accepted for some desiccant used internally and is
+shorter than the label says. The length is in each name because it is
+the only thing that tells them apart at the oven. In both, the hours are
+time at temperature: the climb (4 min) and the cooling tail are on top.
+
+The climb is the Bake 125 C climb, for the same reason: 40% of
+capability, last ten degrees at 0.15 C/s, so the approach does not carry
+past the setpoint.
+
+Both began as profiles uploaded through the oven's web page, were lost
+to a deploy on 2026-12-03, and were rebuilt from their run logs before
+being given specs. **Neither has completed a run.** Every desiccant run
+so far ended early on the thermocouple faults fixed in December 2026, so
+nothing here is validated the way the 125 C bake is -- and the 16 h soak
+is four times the longest this oven has done. The enclosure's cold
+junction reached 48.1 C after four hours at 125 C against a 70 C fault;
+whether it has levelled off by then or is still climbing is what the
+first full run of these will show.
+
 ## DIAGNOSTIC fast
 
 Not offered to whoever is choosing. It melts nothing, peaks at 95 C, and

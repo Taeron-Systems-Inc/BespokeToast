@@ -223,14 +223,40 @@ class LogStore(object):
         nothing beside a 26 kB file -- which matters, because the runs page
         does this once per run every time it is loaded.
         """
+        return self.summary(name, want_size=False)[0]
+
+    def summary(self, name, want_size=True):
+        """(header, size) for one row of the runs page, from one open.
+
+        Measured on the board with 63 logs: opening a log costs 12 ms
+        whatever is then read from it, because the cost is finding the
+        name in the directory, and the open file already knows where its
+        end is -- 12.5 ms for open, read, seek and close against 12.9 for
+        open, read and close. So the size comes from the handle, and the
+        separate lookup is only the fallback for a handle that cannot say.
+
+        Worth less than that sounds. A size asked for straight after the
+        open finds the directory already read, so on the page itself this
+        took the 63-run list from 4.7 s to 4.5 s and no more.
+        """
         out = {}
+        size = None
         try:
             handle = self.fs.open("%s/%s" % (self.root, name), "r")
         except Exception as e:
             self._warn("cannot read the header of %s (%r)" % (name, e))
-            return out
+            return out, (self.size(name) if want_size else None)
         try:
             head = handle.read(256)
+            if want_size and hasattr(handle, "seek"):
+                try:
+                    handle.seek(0, 2)
+                    size = handle.tell()
+                except Exception as e:
+                    self._warn("run log %s would not say how long it is "
+                               "(%r); asking the directory instead"
+                               % (name, e))
+                    size = None
         except Exception as e:
             self._warn("cannot read the header of %s (%r)" % (name, e))
             head = ""
@@ -249,7 +275,9 @@ class LogStore(object):
             if "," in body:
                 key, value = body.split(",", 1)
                 out[key.strip()] = value.strip()
-        return out
+        if want_size and size is None:
+            size = self.size(name)
+        return out, size
 
     def size(self, name):
         """Bytes on disk, for a Content-Length without reading the file."""

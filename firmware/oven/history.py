@@ -16,6 +16,22 @@ When the buffer fills, every second point is dropped and the sampling
 interval doubles. The trace keeps the shape of the whole run at half the
 resolution rather than losing either its beginning or its end, and the
 allocation ceiling is fixed from then on.
+
+Bounded was not enough, and run 0065 showed why. Halving built a second
+list of the points to keep, and the list itself had grown to its full size
+during the run, so the two largest things this module ever asks for -- 1072
+contiguous bytes for 151 slots, measured on the board, and about half that
+again for the copy -- were both asked for mid-profile, from a heap whose
+largest free block is 1.4 kB when the oven is doing nothing. At 300 s the
+halving failed, left the buffer over its bound, and so was retried and
+failed again on every sample: 106 times, until the run ended and memory
+came back. The chart stood still from the peak onward.
+
+So the slots are reserved once, when the oven starts and the heap is whole,
+and halving moves points down inside them. Deleting a slice from a list
+keeps its storage on this firmware (measured: 0 bytes to regrow to 151
+afterwards), where pop() gives half of it back and regrowing costs 560. A
+sample now costs its one 16-byte tuple and nothing else, whatever the run.
 """
 
 
@@ -30,6 +46,12 @@ class History(object):
         # to hand to the chart would allocate 150 tuples and a list at 2 Hz,
         # which is the same churn that killed a run.
         self._points = []
+        # Reserve every slot the buffer will ever use, now. Appending past
+        # the bound by one is what triggers a halving, hence the +1; the
+        # slice delete empties the list and keeps the storage.
+        for _ in range(max_points + 1):
+            self._points.append(None)
+        del self._points[:]
         self._last_t = None
         self.decimations = 0
 
@@ -68,18 +90,24 @@ class History(object):
     def _decimate(self):
         """Halve the resolution, in place, keeping the first and last points.
 
-        Slice deletion (del l[::2]) raises NotImplementedError on this
-        firmware, so the copy is explicit.
+        In place, because a copy of the points to keep is an allocation and
+        this runs mid-profile -- see the top of this file. Every second
+        point moves down over the ones being dropped and the tail is cut
+        off. The cut is a plain slice delete: del l[::2] would do all of
+        this in one line and raises NotImplementedError on this firmware,
+        and pop() would hand the storage back.
         """
-        n = len(self._points)
-        keep = []
+        pts = self._points
+        n = len(pts)
+        newest = pts[n - 1]
+        kept = 0
         for i in range(0, n, 2):
-            keep.append(self._points[i])
+            pts[kept] = pts[i]
+            kept += 1
         # The most recent sample is the one being watched; never drop it.
-        if keep[-1] is not self._points[n - 1]:
-            keep.append(self._points[n - 1])
-        del self._points[:]
-        for p in keep:
-            self._points.append(p)
+        if pts[kept - 1] is not newest:
+            pts[kept] = newest
+            kept += 1
+        del pts[kept:]
         self.interval_s *= 2.0
         self.decimations += 1

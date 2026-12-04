@@ -407,3 +407,40 @@ this page in September, against a largest free block measured at 1616
 bytes after a run. It is `result_parts()` now, largest piece 888 bytes.
 
 The SPI deaths described above are a separate, still-undiagnosed fault.
+
+### The page was slow by the row, so it is three pages [measured]
+
+With memory fixed the page still took six seconds, and two explanations
+for that were wrong before the third was measured.
+
+"Too many small sends" was the first: the page goes out in about a
+hundred pieces. But 12 kB of profile management, also in small pieces,
+arrives in 1.7 s. "Too many bytes" was the second, from the page and a
+run log both moving at about 4 kB/s. But the log is slow for its own
+reason -- every 512 bytes is a read off flash -- and the radio manages
+roughly 8 kB/s when nothing else is in the way.
+
+What costs is the row. Timed on the board on 2026-12-03, 63 runs:
+
+    one row of the runs table            about 65 ms
+      opening the log for its header       15 ms
+      turning it into markup               18 ms  (13 is Pacific time)
+      sending it, and garbage collection   the rest
+
+So the one page is three, and the front page reads a fixed number of
+logs:
+
+    /            newest 20 runs      4.0 kB   1.9 s   (was 22 kB, 5.8 s)
+    /runs        every run          10.3 kB   4.5 s
+    /profiles    profiles, upload   12.0 kB   1.7 s
+
+`/` no longer grows with anything. `/runs` grows 65 ms a run and is the
+page to look at if that ever matters; `/profiles` grows with the number
+of profile versions kept. Pages of runs and result pages send only the
+first third of the stylesheet, since the rest styles a form they do not
+have.
+
+The size of each log used to be a second directory lookup per row. It
+comes from the open file now (`LogStore.summary()`), which measured as
+12 ms a row in isolation and was worth 0.2 s on the whole 63-run list:
+a lookup straight after an open finds the directory already read.

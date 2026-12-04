@@ -429,8 +429,25 @@ class WebService(object):
                     "delete-profile"):
             return self._change(kind, arg, start_response)
 
-        if kind == "index":
-            def run_rows():
+        if kind == "profiles":
+            # Name and filename: the filename makes each one a link to the
+            # profile itself, which is the only description of the format
+            # that cannot drift from the format.
+            refs = self._listed()
+            profiles = [webapp.profile_entry(
+                r.name, r.stem, r.archived,
+                [(v.version, v.filename) for v in versions_of(refs, r.stem)])
+                for r in latest(refs)]
+            refs = None
+            start_response("200 OK", [("Content-Type", "text/html")])
+            return webapp.profiles_parts(profiles)
+
+        if kind in ("index", "runs"):
+            # Listed once, here, so the front page can say how many runs
+            # there are without asking the filesystem twice.
+            names = self.logs.runs() if self.logs else []
+
+            def run_rows(limit=None):
                 """One row's worth at a time, never a list of all of them.
 
                 This was a list, and at 107 bytes a run -- measured on the
@@ -446,29 +463,25 @@ class WebService(object):
                 directory to order it. That cost is paid on every START
                 too, so the page is no longer what decides the limit.
                 """
-                if not self.logs:
-                    return
                 # Newest first: whoever loads this page has almost always
-                # just finished a run and wants that one.
-                for name in reversed(self.logs.runs()):
-                    head = self.logs.header(name)
+                # just finished a run and wants that one. The front page
+                # stops at *limit*, which also means it reads that many
+                # log headers off flash and not every one there is. A
+                # row is about 65 ms on the board, so the count is what
+                # the page costs.
+                for i in range(len(names) - 1, -1, -1):
+                    if limit is not None and len(names) - 1 - i >= limit:
+                        return
+                    name = names[i]
+                    head, size = self.logs.summary(name)
                     # started_at_epoch is what the header writes now;
                     # started_at is what it wrote before 2026-09-08. Both,
                     # or the older runs lose their dates -- which is
                     # exactly what happened.
-                    yield (name, self.logs.size(name),
+                    yield (name, size,
                            head.get("started_at_epoch")
                            or head.get("started_at"),
                            head.get("profile"))
-            # Name and filename: the filename makes each one a link to the
-            # profile itself, which is the only description of the format
-            # that cannot drift from the format.
-            refs = self._listed()
-            profiles = [webapp.profile_entry(
-                r.name, r.stem, r.archived,
-                [(v.version, v.filename) for v in versions_of(refs, r.stem)])
-                for r in latest(refs)]
-            refs = None
             # The only thing worth saying at the top of the page, and only
             # when it is true: an unset clock means every date below was
             # written by a board that did not know the date.
@@ -489,7 +502,13 @@ class WebService(object):
             # of September, 45 kB at 63, against about 36 kB free. That is
             # why the page stopped answering while every other route on
             # this server kept working.
-            return webapp.index_parts(run_rows(), profiles, warning=warning)
+            if kind == "runs":
+                return webapp.runs_parts(run_rows(), warning=warning)
+            # The front page is the newest few and a count. It was every
+            # run and every profile -- six seconds at 63 runs, and 65 ms
+            # more with every run recorded.
+            return webapp.index_parts(run_rows(webapp.INDEX_RUNS),
+                                      warning=warning, total=len(names))
 
         if kind == "put-profile":
             body = None

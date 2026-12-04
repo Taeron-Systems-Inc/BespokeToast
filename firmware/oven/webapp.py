@@ -127,7 +127,13 @@ _STYLE_A = (
     "th.n{text-align:right}"
     "td{padding:8px 10px 8px 0;border-bottom:1px solid #2e333a}"
     "td.n{text-align:right;font-variant-numeric:tabular-nums;color:#9aa1a9}"
-    ".q{color:#9aa1a9}a{color:#c1d72e}")
+    ".q{color:#9aa1a9}a{color:#c1d72e}"
+    # Everything above and these three are all a page of runs or a
+    # result needs, so those pages send this piece and nothing else:
+    # the other two are a kilobyte of rules for a form that is not there.
+    "ul{margin:0;padding-left:18px;color:#9aa1a9}"
+    ".s{color:#9aa1a9;font-size:14px}"
+    ".w{color:#ffb000;font-size:14px;margin:0 0 16px}")
 
 _STYLE_B = (
     # The field table is reference, not results: smaller, quieter, and the
@@ -139,9 +145,6 @@ _STYLE_B = (
     "code{font-family:ui-monospace,monospace;font-size:13px;color:#c1d72e}"
     "button.alt{background:0;color:#c1d72e;border:1px solid #2e333a;"
     "font-weight:400}"
-    "ul{margin:0;padding-left:18px;color:#9aa1a9}"
-    ".s{color:#9aa1a9;font-size:14px}"
-    ".w{color:#ffb000;font-size:14px;margin:0 0 16px}"
     ".up{display:flex;flex-direction:column;gap:10px;max-width:640px}"
     "textarea{width:100%;background:#101216;color:#eceae3;"
     "border:1px solid #2e333a;border-radius:3px;padding:8px;"
@@ -243,13 +246,8 @@ def result_parts(heading, detail, warnings=(), ok=True):
     limit today is not the same as a safe one, and every POST route
     (upload, archive, delete) answers with this.
     """
-    yield ("<!doctype html><meta charset=utf-8>"
-           "<meta name=viewport content='width=device-width,initial-scale=1'>"
-           "<title>Taeron Reflow Oven</title><style>")
-    yield _STYLE_A
-    yield _STYLE_B
-    yield _STYLE_C
-    yield "</style><h1>Taeron Reflow Oven</h1>"
+    for piece in _head():
+        yield piece
     yield "<h2>" + _html_escape(heading) + "</h2>"
     yield "<div class=" + ("s" if ok else "w") + ">"
     yield _html_escape(detail) + "</div>"
@@ -262,7 +260,8 @@ def result_parts(heading, detail, warnings=(), ok=True):
     if not first:
         yield "</ul>"
     yield ("<div class=s style='margin-top:24px'>"
-           "<a href='/'>Back to the oven</a></div>")
+           "<a href='/profiles'>Back to the profiles</a> &middot; "
+           "<a href='/'>Runs</a></div>")
 
 
 def result_page(heading, detail, warnings=(), ok=True):
@@ -283,44 +282,29 @@ def _row(run):
                _html_escape(human_size(size))))
 
 
-def index_parts(runs, profiles, warning=None):
-    """The page in pieces, yielded one at a time, smallest allocation first.
+# How many runs the front page lists. Whoever loads it has almost always
+# just finished a run and wants that one, so the newest few are the page
+# and the rest are one link away. A row costs about 65 ms on the board,
+# so twenty is 1.3 s where every run there has ever been was 4 s and
+# rising.
+INDEX_RUNS = 20
 
-    A generator rather than a list, and that is the whole point. One
-    string was the first thing that broke this: with the upload form the
-    page reached 3.4 kB and building it asked the heap for a single
-    3304-byte block it could not always find. Returning a list of pieces
-    fixed that allocation and left a bigger one in place -- every piece of
-    the page alive at once, and in code.py a second list of the same
-    pieces encoded to bytes, so the peak was twice the page.
 
-    That peak grows with the number of runs, because every run is a row.
-    At the 26 runs of 2026-09-16 the page was 17 kB and the doubled peak
-    34 kB, which fit. At 63 runs it is 22 kB and 45 kB, which does not:
-    the board has about 36 kB free at best. The service caught the
-    MemoryError -- raised, by then, for as little as 160 bytes -- stopped,
-    restarted, and never served the page again.
-
-    Yielding holds one piece at a time, so the page costs the same whether
-    the oven has ten runs or a thousand. This is what logstore.chunks()
-    has always done for run logs; code.py hands this straight to the WSGI
-    server, which encodes each piece as it sends it.
-
-    No state and no selected profile at the top. Both were there and both
-    were removed: this page only ever serves while the oven is idle, so
-    "idle" told nobody anything, and the selected profile cannot be
-    changed or started from here, so it was decoration.
-    """
+def _head(full=False):
+    """What every page opens with. *full* adds the two style pieces only
+    the profile page uses."""
     yield ("<!doctype html><meta charset=utf-8>"
            "<meta name=viewport content='width=device-width,initial-scale=1'>"
            "<title>Taeron Reflow Oven</title><style>")
     yield _STYLE_A
-    yield _STYLE_B
-    yield _STYLE_C
+    if full:
+        yield _STYLE_B
+        yield _STYLE_C
     yield "</style><h1>Taeron Reflow Oven</h1>"
-    if warning:
-        yield "<div class=w>" + _html_escape(warning) + "</div>"
-    yield ("<h2>Runs</h2><table>"
+
+
+def _run_table(runs):
+    yield ("<table>"
            "<tr><th>Run</th><th>Date</th><th>Time (PT)</th>"
            "<th>Profile</th><th class=n>Size</th></tr>")
     # Taken as an iterator, so the caller can generate rows instead of
@@ -335,21 +319,97 @@ def index_parts(runs, profiles, warning=None):
         yield "<tr><td colspan=5 class='q'>no runs recorded yet</td></tr>"
     for r in runs:
         yield _row(r)
-    yield ("</table><h2>Profiles</h2>"
+    yield "</table>"
+
+
+def index_parts(runs, warning=None, total=None):
+    """The front page in pieces: the newest runs and two links.
+
+    A generator rather than a list, and that is the first of two things
+    this function exists for. One string was the first thing that broke
+    this page: with the upload form it reached 3.4 kB and building it
+    asked the heap for a single 3304-byte block it could not always find.
+    A list of pieces fixed that allocation and left a bigger one in place
+    -- every piece alive at once, and in code.py a second list of the same
+    pieces encoded to bytes -- and since every run is a row, that peak
+    grew with the oven's history until, at 63 runs, the page stopped
+    answering. Yielding holds one piece at a time. code.py hands this
+    straight to the WSGI server, which encodes each piece as it sends it.
+
+    The second is time, and it was not where it looked. At 63 runs and
+    nine profiles the one page that held everything took six seconds.
+    Neither the number of sends nor the number of bytes explains that:
+    once the page was split, 12 kB of profiles arrived in 1.8 s while
+    10 kB of runs took 4.7. What costs is the ROW -- about 65 ms each on
+    the board: some 15 opening that run's log for its header, 18 turning
+    it into markup (13 of that is working out Pacific time), and the rest
+    sending it and collecting garbage. The radio manages roughly 8 kB/s
+    and was never the limit.
+
+    So this page reads a fixed number of logs. *runs* is however many the
+    caller wants
+    shown, newest first -- INDEX_RUNS of them -- and *total* is how many
+    exist, which is what earns the link to the rest. Every run is on
+    /runs and the profiles are on /profiles.
+
+    No state and no selected profile at the top. Both were there and both
+    were removed: this page only ever serves while the oven is idle, so
+    "idle" told nobody anything, and the selected profile cannot be
+    changed or started from here, so it was decoration.
+    """
+    for piece in _head():
+        yield piece
+    if warning:
+        yield "<div class=w>" + _html_escape(warning) + "</div>"
+    yield "<h2>Runs</h2>"
+    shown = [0]
+
+    def counted():
+        for r in runs:
+            shown[0] += 1
+            yield r
+    for piece in _run_table(counted()):
+        yield piece
+    if total is not None and total > shown[0]:
+        yield ("<div class=s style='margin-top:10px'>The newest %d. "
+               "<a href='/runs'>All %d runs</a></div>" % (shown[0], total))
+    yield ("<h2>Profiles</h2><div class=s><a href='/profiles'>See, add, "
+           "archive or delete profiles</a></div>")
+
+
+def runs_parts(runs, warning=None):
+    """Every run, newest first. The one page here that grows with the
+    oven's history, which is why it is not the front page."""
+    for piece in _head():
+        yield piece
+    if warning:
+        yield "<div class=w>" + _html_escape(warning) + "</div>"
+    yield "<h2>All runs</h2>"
+    for piece in _run_table(runs):
+        yield piece
+    yield ("<div class=s style='margin-top:24px'>"
+           "<a href='/'>Back to the oven</a></div>")
+
+
+def profiles_parts(profiles):
+    """The profiles and everything that can be done to them, in pieces."""
+    for piece in _head(full=True):
+        yield piece
+    yield ("<h2>Profiles</h2>"
                "<div class=s>Open one to see exactly what a profile looks "
                "like -- it is the same format the box below takes. The "
                "newest version of each is the one the oven runs. Archived "
                "profiles are kept here but not offered at the oven. Delete "
                "stays greyed out until you have downloaded, from this page, "
-               "what it would delete.</div>")
+               "what it would delete. <a href='/'>Back to the oven</a></div>")
     # The plain names are collected while the managed blocks stream past,
-    # because they belong after them on the page. There are nine profiles,
-    # not sixty-three runs, so holding that handful is not the cost this
-    # function exists to avoid.
+    # because they belong after them on the page. There are a handful of
+    # profiles, so holding them is not the cost this function exists to
+    # avoid.
     managed = False
     plain = []
-    # Counted rather than tested, for the same reason as the runs above:
-    # profiles may arrive as an iterator, and an iterator is always true.
+    # Counted rather than tested: profiles may arrive as an iterator, and
+    # an iterator is always true.
     seen = 0
     for entry in profiles:
         seen += 1
@@ -384,7 +444,7 @@ def index_parts(runs, profiles, warning=None):
 
 
 def profile_entry(name, stem, archived, versions):
-    """What index_parts takes for one managed profile.
+    """What profiles_parts takes for one managed profile.
 
     *versions* is [(version, filename), ...], oldest first; the last one
     is the newest, which is the one the oven runs.
@@ -455,9 +515,17 @@ _MANAGE = (
     "</script>")
 
 
-def index_page(runs, profiles, warning=None):
+def index_page(runs, warning=None, total=None):
     """The whole page as one string. For tests and for anything with room."""
-    return "".join(index_parts(runs, profiles, warning))
+    return "".join(index_parts(runs, warning, total))
+
+
+def runs_page(runs, warning=None):
+    return "".join(runs_parts(runs, warning))
+
+
+def profiles_page(profiles):
+    return "".join(profiles_parts(profiles))
 
 
 # Three pieces, not one literal: this is the biggest single thing on the
@@ -553,15 +621,15 @@ def route(method, path):
         return ("bad-method", method)
     if path in ("/", "/index.html"):
         return ("index", None)
-    if path == "/logs":
-        return ("index", None)
+    if path in ("/logs", "/runs"):
+        return ("runs", None)
     if path.startswith("/logs/"):
         name = path[len("/logs/"):]
         if not name or "/" in name or ".." in name:
             return ("bad-name", name)
         return ("log", name)
-    if path == "/profiles" and method == "POST":
-        return ("put-profile", None)
+    if path == "/profiles":
+        return ("put-profile" if method == "POST" else "profiles", None)
     # Changes are POST only, so nothing a browser prefetches or a crawler
     # follows can archive or delete anything.
     for prefix, kind in _CHANGES:

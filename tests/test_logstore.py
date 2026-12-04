@@ -448,3 +448,83 @@ def test_a_run_with_no_clock_still_says_when_it_thinks_it_was():
     text = fs.files[path]
     assert "started_at_epoch" not in text
     assert "monotonic+40" in text
+
+
+# --- one open per row of the runs page -------------------------------------
+
+class SeekableReader(FakeReader):
+    seeks = 0
+
+    def seek(self, offset, whence=0):
+        assert (offset, whence) == (0, 2), "only ever asked for its end"
+        SeekableReader.seeks += 1
+        self.pos = len(self.text)
+
+    def tell(self):
+        return self.pos
+
+
+class CountingFS(FakeFS):
+    """Counts the lookups, because a lookup is what costs: 12 ms each on
+    the board with 63 logs, whatever is then done with the file."""
+
+    def __init__(self, reader=FakeReader):
+        FakeFS.__init__(self)
+        self.reader = reader
+        self.opens = 0
+        self.sizes = 0
+
+    def open(self, path, mode="r"):
+        if mode == "r":
+            self.opens += 1
+            return self.reader(self.files[path])
+        return FakeFS.open(self, path, mode)
+
+    def size(self, path):
+        self.sizes += 1
+        return FakeFS.size(self, path)
+
+
+LOG = "# Taeron Reflow Oven run log\n# profile,TS391SNL\n# started_at_epoch,1789080336\nt,c\n0,25\n"
+
+
+def test_a_row_of_the_runs_page_finds_its_log_once_not_twice():
+    fs = CountingFS(SeekableReader)
+    fs.files["/logs/0001-TS391SNL.csv"] = LOG
+    store = LogStore(fs=fs, root="/logs")
+    head, size = store.summary("0001-TS391SNL.csv")
+    assert head["profile"] == "TS391SNL"
+    assert head["started_at_epoch"] == "1789080336"
+    assert size == len(LOG)
+    assert (fs.opens, fs.sizes) == (1, 0), (
+        "the size was looked up separately: %d opens, %d size lookups"
+        % (fs.opens, fs.sizes))
+
+
+def test_a_file_that_cannot_say_where_it_ends_is_still_sized():
+    fs = CountingFS(FakeReader)
+    fs.files["/logs/0001-TS391SNL.csv"] = LOG
+    store = LogStore(fs=fs, root="/logs")
+    head, size = store.summary("0001-TS391SNL.csv")
+    assert head["profile"] == "TS391SNL" and size == len(LOG)
+    assert fs.sizes == 1
+
+
+def test_the_header_alone_is_what_it_always_was():
+    fs = CountingFS(SeekableReader)
+    fs.files["/logs/0001-TS391SNL.csv"] = LOG
+    store = LogStore(fs=fs, root="/logs")
+    before = SeekableReader.seeks
+    assert store.header("0001-TS391SNL.csv") == store.summary(
+        "0001-TS391SNL.csv")[0]
+    assert fs.sizes == 0
+    assert SeekableReader.seeks == before + 1, "header() must not seek"
+
+
+def test_a_log_that_will_not_open_has_no_header_and_no_size_and_says_so():
+    fs = CountingFS(SeekableReader)
+    warnings = []
+    store = LogStore(fs=fs, root="/logs", on_warning=warnings.append)
+    head, size = store.summary("0009-gone.csv")
+    assert head == {} and size is None
+    assert warnings

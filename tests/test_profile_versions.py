@@ -16,7 +16,8 @@ import pytest
 from oven import profilestore
 from oven.profile import (choose, for_operators, latest, offered, scan,
                           version_filename, version_of, versions_of)
-from oven.webapp import index_page, index_parts, profile_entry, route
+from oven.webapp import (profile_entry, profiles_page, profiles_parts,
+                         route)
 
 
 def write(directory, filename, name, peak=165, **extra):
@@ -300,14 +301,14 @@ ENTRIES = [
 
 
 def test_every_delete_starts_greyed_out():
-    page = index_page([], ENTRIES)
+    page = profiles_page(ENTRIES)
     deletes = page.count("class=del")
     assert deletes == 5, "three versions and two profiles"
     assert page.count("class=del disabled") == deletes
 
 
 def test_every_delete_has_a_download_that_unlocks_it():
-    page = index_page([], ENTRIES)
+    page = profiles_page(ENTRIES)
     for f in ("ts391lt.json", "ts391lt.v2.json", "bake.json"):
         assert "<a download href='/profiles/%s' data-g=" % f in page
         assert "data-x=delete-version data-s='%s'" % f in page
@@ -318,24 +319,24 @@ def test_every_delete_has_a_download_that_unlocks_it():
 
 
 def test_the_newest_version_is_marked_as_the_one_that_runs():
-    page = index_page([], ENTRIES)
+    page = profiles_page(ENTRIES)
     assert page.count("runs at the oven") == 1
     assert "v2</a> <span class=q>newest, runs at the oven" in page
 
 
 def test_an_archived_profile_says_so_and_offers_to_come_back():
-    page = index_page([], ENTRIES)
+    page = profiles_page(ENTRIES)
     assert "archived -- not offered at the oven" in page
     assert "data-x=unarchive data-s='bake'" in page
     assert "data-x=archive data-s='ts391lt'" in page
 
 
 def test_a_hostile_profile_name_cannot_inject_markup_into_the_list():
-    page = index_page([], [profile_entry("<img src=x onerror=y>", "x", False,
+    page = profiles_page([profile_entry("<img src=x onerror=y>", "x", False,
                                          [(1, "x.json")])])
     assert "<img" not in page
     # The list's attributes are single-quoted, so a quote must not survive.
-    page = index_page([], [profile_entry("x' onmouseover='y", "x", False,
+    page = profiles_page([profile_entry("x' onmouseover='y", "x", False,
                                          [(1, "x.json")])])
     assert "onmouseover='y" not in page
     assert "&#39;" in page
@@ -353,13 +354,13 @@ def test_the_managed_list_is_still_built_in_small_pieces():
     many = [profile_entry("Profile %d" % i, "p%d" % i, i % 2 == 0,
                           [(v, "p%d.v%d.json" % (i, v)) for v in range(1, 9)])
             for i in range(6)]
-    parts = list(index_parts([], many))
+    parts = list(profiles_parts(many))
     biggest = max(len(p) for p in parts)
     assert biggest < 1600, "largest piece is %d bytes" % biggest
-    assert "".join(parts) == index_page([], many)
+    assert "".join(parts) == profiles_page(many)
 
 
 def test_the_upload_box_says_it_adds_a_version():
-    page = index_page([], ENTRIES)
+    page = profiles_page(ENTRIES)
     assert "adds a new version" in page
     assert "replaces it" not in page

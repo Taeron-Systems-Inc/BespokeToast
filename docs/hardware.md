@@ -275,11 +275,12 @@ than interrupting repeatedly.
 2026-12-08 [measured].** Run 0061 (2026-10-26, 113 C bake hold), run 0066
 (2026-12-07, TS391SNL at 111 C) and the idle oven overnight on 2026-12-07
 to 08 all latched `sensor bus failure, 4 readings in a row`. In both runs the
-first failed read came within a second of a relay edge under load. Four
-misses should take one second at 4 Hz; in both logs they took 5.8 s,
+first failed read came within two seconds of a relay edge under load. Four
+misses should take one second at 4 Hz; the logs show 4.4 s and 5.8 s,
 because each failed read blocks for busio's own give-up, about 1.4 s (a
 4 194 303-iteration polling loop, two attempts, in CircuitPython 8.0.5's
-SAMD51 I2C driver). The bus never came back until power was removed.
+SAMD51 I2C driver). Nothing in the firmware tried to free the bus, and the
+overnight fault was still there in the morning.
 
 That 1.4 s is also why **ACKNOWLEDGE seemed dead** on the fault screen.
 The touchscreen is sampled once per main-loop pass and a press counts on

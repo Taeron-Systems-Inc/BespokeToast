@@ -157,6 +157,12 @@ class Thermocouple(object):
         on a held bus -- is never entered, because the bus is only rebuilt
         once both lines are seen high. That is what keeps the touchscreen
         answering on the fault screen while the sensor is down.
+
+        Measured on the board: the clear takes well under a millisecond,
+        an attempt against an amplifier that does not answer about 1 ms,
+        and the one that succeeds about 210 ms -- the driver's constructor
+        takes 196 ms of it. That one late step is once per outage, well
+        inside the supervisor's 3 s cadence limit.
         """
         now = time.monotonic()
         if not self._owns_bus or not self.recovery.due(now):

@@ -1435,6 +1435,13 @@ def main():
             # so once, in a line that scrolls past; after that the only way
             # to find out whether the page is reachable was to try the page.
             print("# status network=%s" % (web.status or "not up"))
+            # A bus failure used to leave nothing behind but the words on
+            # the fault screen. The firmware before this one has no
+            # recovery object, and this code.py may run on it.
+            recovery = getattr(hw.sensor, "recovery", None)
+            if recovery is not None:
+                print("# status sensor bus=%s"
+                      % recovery.describe(hw.clock.monotonic()))
         elif cmd:
             print("# unknown command %r" % cmd)
 

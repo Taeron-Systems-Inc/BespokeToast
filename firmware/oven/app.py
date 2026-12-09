@@ -32,6 +32,10 @@ STATE_FAULT = "fault"
 
 CONTROL_INTERVAL_S = 0.25
 
+# A fault this soon after ACKNOWLEDGE is the same cause still present, and
+# its message says so.
+REFAULT_WINDOW_S = 30.0
+
 # How close to the profile's starting temperature the oven must be before the
 # clock starts. Beginning a run from an arbitrary temperature is the largest
 # avoidable source of run-to-run variation.
@@ -112,6 +116,7 @@ class App(object):
         self._above = False
         self._door_prompted = False
         self.door_in_s = None
+        self._acknowledged_at = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -142,6 +147,7 @@ class App(object):
         if self.state == STATE_FAULT:
             self.supervisor.acknowledge()
             self.fault = None
+            self._acknowledged_at = self.clock.monotonic()
             self._enter(STATE_IDLE)
 
     # -- the loop ----------------------------------------------------------
@@ -180,6 +186,14 @@ class App(object):
                         and self.fault.code == fault.code)
             self.fault = fault
             if news:
+                # A fault whose cause is still there comes straight back
+                # after ACKNOWLEDGE, and the screen looks exactly as it did
+                # before the press. On 2026-12-08 that read as a button that
+                # did not work. Say that it came back.
+                if (self._acknowledged_at is not None and fault.detail
+                        and now - self._acknowledged_at < REFAULT_WINDOW_S):
+                    fault.detail = "%s (again, %.0f s after acknowledge)" % (
+                        fault.detail, now - self._acknowledged_at)
                 self._emit(Event.FAULTED, {"fault": fault})
                 self._enter(STATE_FAULT)
             return

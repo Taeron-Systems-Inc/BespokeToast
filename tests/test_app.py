@@ -183,7 +183,7 @@ def test_a_sensor_that_raises_is_treated_as_no_reading(rig):
     sensor.temp = profile.target_at(0.0)
     run_for(app, clock, 2.0)
     sensor.raise_on_read = True
-    run_for(app, clock, 2.0)
+    run_for(app, clock, 6.0)
     assert app.state == STATE_FAULT
     assert not relay.is_on()
 

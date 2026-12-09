@@ -193,16 +193,36 @@ def test_an_open_and_shorted_probe_reports_both():
         hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT)
 
 
-def test_too_many_misses_in_a_row_trips(sup):
+def test_five_seconds_blind_trips(sup):
     lim = sup.limits
+    assert lim.max_blind_s == 5.0
+    t, f = 0.0, None
+    while f is None:
+        t += 0.25
+        f = sup.update(t, None, False)
+        assert not sup.allow_heat()
+    assert f.code == FAULT_SENSOR_STALE
+    assert "for 5 s" in f.message
+    # The first miss was at 0.25 s; blind for 5 s from there.
+    assert t == pytest.approx(5.25)
+
+
+def test_a_bus_that_recovers_inside_five_seconds_does_not_end_the_run(sup):
+    """4.75 s blind, during a run, with the relay forced open throughout,
+    and then readings again: the run goes on."""
+    sup.begin_run(0.0)
     t = 0.0
-    for _ in range(lim.max_consecutive_misses):
+    for _ in range(19):
         t += 0.25
         assert sup.update(t, None, False) is None
-    f = sup.update(t + 0.25, None, False)
-    assert f.code == FAULT_SENSOR_STALE
-    assert "in a row" in f.message
-    assert not sup.allow_heat()
+    t += 0.25
+    assert sup.update(t, Reading(100.0), False) is None
+    assert sup.allow_heat()
+
+
+def test_the_window_budget_allows_one_whole_outage(sup):
+    lim = sup.limits
+    assert lim.max_misses_in_window >= lim.max_blind_s * 4 - 1
 
 
 def test_a_sensor_that_misses_every_other_step_trips(sup):
@@ -216,7 +236,8 @@ def test_a_sensor_that_misses_every_other_step_trips(sup):
         if f is not None:
             break
     assert f is not None and f.code == FAULT_SENSOR_STALE
-    assert t < 10.0, "took %.1f s to give up on a failing sensor" % t
+    # 21 misses at two a second. Every one of them opened the relay.
+    assert t < 12.0, "took %.1f s to give up on a failing sensor" % t
 
 
 def test_occasional_misses_spread_over_a_long_run_never_trip(sup):
@@ -340,12 +361,13 @@ def test_a_miss_after_a_long_gap_still_counts_as_a_gap(sup):
 
 
 def test_acknowledging_clears_the_miss_history(sup):
-    for i in range(sup.limits.max_consecutive_misses + 1):
-        sup.update(0.25 * (i + 1), None, False)
-    assert sup.tripped
+    i = 0
+    while not sup.tripped:
+        i += 1
+        sup.update(0.25 * i, None, False)
     sup.acknowledge()
     assert sup.allow_heat()
-    assert sup.update(5.0, None, False) is None
+    assert sup.update(0.25 * (i + 1), None, False) is None
 
 
 def test_a_sensor_reading_low_is_caught_by_the_stall_guard(sup):

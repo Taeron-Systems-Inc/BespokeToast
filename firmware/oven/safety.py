@@ -28,8 +28,8 @@ looking. That tolerance holds only because of three rules:
 - A missed step never allows heat. ``allow_heat`` is false for that step,
   so the relay opens at once. While the sensor is blind the oven can only
   cool. It can never climb.
-- Misses are bounded twice: a few in a row, and a budget over a sliding
-  window. A sensor that is dying rather than hiccuping trips, latched, as
+- Misses are bounded twice: five seconds blind, and a budget over a
+  sliding window. A sensor that is dying rather than hiccuping trips, latched, as
   it always did.
 - A miss leaves the stall and frozen guards alone. Otherwise a sensor that
   drops out often enough would keep restarting their windows, and a probe
@@ -88,9 +88,11 @@ _MISSABLE_SENSOR_FAULTS = hal.FAULT_BUS | hal.FAULT_RANGE
 # So these bits are advisory. They never trip and they never cost a reading.
 # A probe that is really open is caught by what it does to the readings: a
 # disconnected probe put 27% of them outside the plausible band, which the
-# miss budget -- eight in sixty seconds -- turns into a trip in about eight
-# seconds, with the rate, stall and frozen guards behind that and
-# over-temperature above.
+# miss budget -- twenty in sixty seconds -- turns into a trip in about
+# twenty seconds, with the rate, stall and frozen guards behind that and
+# over-temperature above. (It was eight seconds on a budget of eight. The
+# budget grew on 2026-12-08 to allow a 5 s outage of the sensor bus; an
+# open probe's excursions past 260 C trip over-temperature before either.)
 _ADVISORY_SENSOR_FAULTS = hal.FAULT_OPEN_CIRCUIT | hal.FAULT_SHORT_CIRCUIT
 
 _FAULT_TEXT = {
@@ -114,7 +116,7 @@ class Limits(object):
                  "stall_window_s", "stall_min_rise_c", "max_run_s",
                  "sensor_stale_s", "sensor_frozen_s", "start_min_c",
                  "start_max_c", "rate_window_s", "max_cpu_c",
-                 "max_cooldown_s", "max_consecutive_misses",
+                 "max_cooldown_s", "max_blind_s",
                  "miss_window_s", "max_misses_in_window")
 
     def __init__(self, max_temp_c=260.0, max_rate_c_per_s=4.0,
@@ -123,8 +125,8 @@ class Limits(object):
                  sensor_stale_s=3.0, sensor_frozen_s=5.0,
                  start_min_c=5.0, start_max_c=60.0,
                  rate_window_s=3.0, max_cpu_c=80.0,
-                 max_cooldown_s=3600.0, max_consecutive_misses=3,
-                 miss_window_s=60.0, max_misses_in_window=8):
+                 max_cooldown_s=3600.0, max_blind_s=5.0,
+                 miss_window_s=60.0, max_misses_in_window=20):
         self.max_temp_c = max_temp_c
         self.max_rate_c_per_s = max_rate_c_per_s
         self.max_enclosure_c = max_enclosure_c
@@ -172,12 +174,20 @@ class Limits(object):
         # far, which is exactly what a guard is for.
         self.max_cpu_c = max_cpu_c
         self.max_cooldown_s = max_cooldown_s
-        # Missed readings. Three in a row is 0.75 s blind at 4 Hz, and the
-        # relay is held open for all of it. The window budget catches a
-        # sensor that keeps missing one step at a time and never reaches the
-        # consecutive limit. More than eight in a minute is over 3% of steps,
-        # which is no longer "occasional".
-        self.max_consecutive_misses = max_consecutive_misses
+        # Missed readings. The relay is held open for every one of them, so
+        # a blind oven can only cool: the limit is about the run, not about
+        # safety. It was three in a row, 0.75 s, which was shorter than one
+        # failed busio read takes (1.4 s) and so ended a run on the first
+        # wedged bus. Recovering a wedged bus takes about 0.4 s and retries
+        # once a second, so 5 s leaves room for several attempts. A closed
+        # oven cools at about 0.4 C/s, so 5 s blind costs about 2 C. Set by
+        # time rather than by count so it means the same at any cadence.
+        #
+        # The window budget catches a sensor that keeps missing one step at
+        # a time and never stays blind for long. It has to allow one whole
+        # 5 s outage, 20 steps at 4 Hz, or it would trip first and the time
+        # limit would mean nothing.
+        self.max_blind_s = max_blind_s
         self.miss_window_s = miss_window_s
         self.max_misses_in_window = max_misses_in_window
 
@@ -214,7 +224,7 @@ class Supervisor(object):
         self._frozen_since = None
         self._frozen_value = None
         self._rate_history = []
-        self._consecutive_misses = 0
+        self._blind_since = None
         self._miss_times = []
         self.blind = False
 
@@ -245,7 +255,7 @@ class Supervisor(object):
         self._frozen_since = None
         self._frozen_value = None
         self._rate_history = []
-        self._consecutive_misses = 0
+        self._blind_since = None
         self._miss_times = []
         self.blind = False
 
@@ -384,7 +394,7 @@ class Supervisor(object):
         # and not by the controller, which the guards below need to know.
         was_blind = self.blind
         self.blind = False
-        self._consecutive_misses = 0
+        self._blind_since = None
 
         temp = reading.hot
 
@@ -497,7 +507,8 @@ class Supervisor(object):
         and trips once misses are no longer occasional."""
         lim = self.limits
         self.blind = True
-        self._consecutive_misses += 1
+        if self._blind_since is None:
+            self._blind_since = t
         self._miss_times.append(t)
         while self._miss_times[0] <= t - lim.miss_window_s:
             self._miss_times.pop(0)
@@ -505,10 +516,10 @@ class Supervisor(object):
         why = (", ".join(hal.describe_faults(reading.faults))
                if reading is not None and reading.faults
                else "sensor returned nothing")
-        if self._consecutive_misses > lim.max_consecutive_misses:
+        if t - self._blind_since >= lim.max_blind_s:
             return self._trip(FAULT_SENSOR_STALE,
-                              "%s, %d readings in a row"
-                              % (why, self._consecutive_misses), t)
+                              "%s for %.0f s"
+                              % (why, t - self._blind_since), t)
         if len(self._miss_times) > lim.max_misses_in_window:
             return self._trip(FAULT_SENSOR_STALE,
                               "%s, %d missed in %.0f s"

@@ -77,36 +77,141 @@ class Thermocouple(object):
     """MCP9601 + type-K probe, reporting faults rather than hiding them."""
 
     def __init__(self, i2c=None, address=MCP9601_ADDRESS):
-        self._i2c = i2c or busio.I2C(board.SCL, board.SDA,
-                                     frequency=I2C_FREQUENCY)
         self._address = address
-        # One driver serves both chips and accepts either. The status bits
-        # read below are the MCP9601's: on an MCP9600 bit 4 means something
-        # else and a short is never reported, so that chip is refused here
-        # rather than trusted to detect what it cannot.
-        self._sensor = MCP9600(self._i2c, address, THERMOCOUPLE_TYPE)
-        device_id = self._register(_DEVICE_ID_REGISTER)
+        # The bus can only be rebuilt by whoever made it. Everything in this
+        # firmware lets the sensor make its own; a bus passed in is used as
+        # given and a failure on it stays a failure.
+        self._owns_bus = i2c is None
+        self._i2c = i2c
+        self._sensor = None
+        self.recovery = hal.BusRecovery()
+        if self._owns_bus:
+            # A reset is not a power cycle: the amplifier can come out of
+            # one still holding SDA from before it, and busio then refuses
+            # the bus outright ("No pull up found"), stopping the boot.
+            pins = _BusPins()
+            try:
+                hal.clear_bus(pins)
+            finally:
+                pins.deinit()
+        self._open()
+
+    def _open(self):
+        """Bring up the bus and the driver, and check the chip.
+
+        Raises on any failure, with the bus released again, so a caller
+        can simply try later.
+        """
+        if self._i2c is None:
+            self._i2c = busio.I2C(board.SCL, board.SDA,
+                                  frequency=I2C_FREQUENCY)
+        try:
+            # One driver serves both chips and accepts either. The status
+            # bits read below are the MCP9601's: on an MCP9600 bit 4 means
+            # something else and a short is never reported, so that chip is
+            # refused here rather than trusted to detect what it cannot.
+            sensor = MCP9600(self._i2c, self._address, THERMOCOUPLE_TYPE)
+            device_id = self._register(_DEVICE_ID_REGISTER)
+        except Exception:
+            self._release_bus()
+            raise
         if device_id != MCP9601_DEVICE_ID:
+            self._release_bus()
             raise RuntimeError(
                 "thermocouple amplifier is not an MCP9601 (device ID 0x%02x)"
                 % device_id)
+        self._sensor = sensor
+
+    def _release_bus(self):
+        self._sensor = None
+        if not self._owns_bus:
+            return
+        if self._i2c is not None:
+            try:
+                self._i2c.deinit()
+            except Exception:
+                pass
+        self._i2c = None
+
+    def _lost(self, cause):
+        """A transfer failed. Let go of the bus and start recovering it.
+
+        Said on the console once per outage, with the exception, because
+        "sensor bus failure" on the screen is all anyone had to go on.
+        """
+        now = time.monotonic()
+        first = not self.recovery.down
+        self.recovery.lost(now, repr(cause))
+        if first:
+            print("# sensor: bus failure (%r); releasing the bus to recover it"
+                  % (cause,))
+        if self._owns_bus:
+            self._release_bus()
+
+    def _recover(self):
+        """One attempt at bringing the bus back. True once readings can
+        resume.
+
+        Cheap while it fails: a stuck line is seen in microseconds by
+        reading the pins, and the slow path -- busio's own ~1.4 s give-up
+        on a held bus -- is never entered, because the bus is only rebuilt
+        once both lines are seen high. That is what keeps the touchscreen
+        answering on the fault screen while the sensor is down.
+
+        Measured on the board: the clear takes well under a millisecond,
+        an attempt against an amplifier that does not answer about 1 ms,
+        and the one that succeeds about 210 ms -- the driver's constructor
+        takes 196 ms of it. That one late step is once per outage, well
+        inside the supervisor's 3 s cadence limit.
+        """
+        now = time.monotonic()
+        if not self._owns_bus or not self.recovery.due(now):
+            return False
+        pins = _BusPins()
+        try:
+            free = hal.clear_bus(pins)
+            levels = pins.levels()
+        finally:
+            pins.deinit()
+        if not free:
+            if self.recovery.attempts == 0:
+                print("# sensor: bus still held after clearing (SCL, SDA = "
+                      "%d, %d); will keep trying" % levels)
+            self.recovery.failed(now)
+            return False
+        try:
+            self._open()
+        except Exception as e:
+            if self.recovery.attempts == 0:
+                print("# sensor: bus is free but the amplifier did not "
+                      "answer (%r); will keep trying" % (e,))
+            self.recovery.failed(now)
+            return False
+        outage = self.recovery.recovered(time.monotonic())
+        print("# sensor: bus recovered after %.1f s" % outage)
+        return True
 
     def read(self):
+        if self._sensor is None and not self._recover():
+            return hal.Reading(None, None, hal.FAULT_BUS, time.monotonic(),
+                               cpu=cpu_temperature())
+
         faults = hal.FAULT_NONE
         hot = cold = None
         try:
             hot = self._sensor.temperature
             cold = self._sensor.ambient_temperature
-        except Exception:
-            # Any I2C or device error is a bus fault. Deliberately broad:
-            # the supervisor's job is to refuse heat, not to diagnose.
-            return hal.Reading(None, None, hal.FAULT_BUS, time.monotonic())
+            status = self._register(_STATUS_REGISTER)
+        except Exception as e:
+            # Any I2C or device error is a bus fault for this step, and the
+            # bus is given up and cleared rather than tried again as it is:
+            # a target holding SDA fails every later transfer the same way,
+            # each one costing busio's 1.4 s, until the power goes off.
+            self._lost(e)
+            return hal.Reading(None, None, hal.FAULT_BUS, time.monotonic(),
+                               cpu=cpu_temperature())
 
-        try:
-            faults |= hal.mcp9601_status_faults(
-                self._register(_STATUS_REGISTER))
-        except Exception:
-            faults |= hal.FAULT_BUS
+        faults |= hal.mcp9601_status_faults(status)
 
         if hot is None or not (PLAUSIBLE_MIN_C <= hot <= PLAUSIBLE_MAX_C):
             faults |= hal.FAULT_RANGE
@@ -125,6 +230,55 @@ class Thermocouple(object):
         finally:
             self._i2c.unlock()
         return buf[0]
+
+
+class _BusPins(object):
+    """SCL and SDA as plain open-drain pins, for hal.clear_bus.
+
+    Only while busio does not hold them: the sensor releases its bus first.
+    """
+
+    def __init__(self):
+        self._scl = digitalio.DigitalInOut(board.SCL)
+        self._sda = digitalio.DigitalInOut(board.SDA)
+        # Inputs until driven. The board's pull-ups (on the STEMMA QT
+        # breakout) pull them high; released is high.
+        self._scl.switch_to_input()
+        self._sda.switch_to_input()
+
+    @staticmethod
+    def _drive(io, level):
+        if level:
+            io.switch_to_input()
+        else:
+            io.switch_to_output(value=False)
+
+    def scl(self, level):
+        self._drive(self._scl, level)
+
+    def sda(self, level):
+        self._drive(self._sda, level)
+
+    def read_scl(self):
+        return self._scl.value if self._scl.direction == \
+            digitalio.Direction.INPUT else False
+
+    def read_sda(self):
+        return self._sda.value if self._sda.direction == \
+            digitalio.Direction.INPUT else False
+
+    def wait(self):
+        # 50 us: a 10 kHz clock, far under anything the MCP9601 needs.
+        time.sleep(0.00005)
+
+    def levels(self):
+        self.scl(True)
+        self.sda(True)
+        return (1 if self._scl.value else 0, 1 if self._sda.value else 0)
+
+    def deinit(self):
+        self._scl.deinit()
+        self._sda.deinit()
 
 
 class Touchscreen(object):

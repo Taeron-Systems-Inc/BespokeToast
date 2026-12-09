@@ -53,6 +53,8 @@ Two formats, because they carry different things:
 | 0018, 0019 | 2026-09-11 | predictive tracking, decay-form prediction | `plant-id/run-001[89]-*.csv` |
 | 0020, 0021, 0022 | 2026-09-11 | predictive tracking, driven-form prediction: the loop in production | `plant-id/run-002[012]-*.csv` |
 | 0024 | 2026-09-16 | four-hour bake on the production loop, empty oven — the release validation run | `bake-125c-run-0024-2026-09-16.csv` |
+| 0061 | 2026-10-26 | desiccant bake, ended at 113 °C by a wedged sensor bus: the first failed read within two seconds of a relay edge, four misses taking 4.4 s | `desiccant-run-0061-2026-10-26.csv` |
+| 0066 | 2026-12-07 | TS391SNL, ended at 111 °C the same way | `ts391snl-run-0066-2026-12-07.csv` |
 
 `tests/data/` holds two more, used as test fixtures rather than as
 evidence: run 0006 (NC191LTA10) and a 1 Hz capture of a datasheet-profile

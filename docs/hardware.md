@@ -271,6 +271,56 @@ So prefer the app's own console commands to the REPL while it is running,
 and if the REPL is needed, leave it cleanly (Ctrl-B, then Ctrl-D) rather
 than interrupting repeatedly.
 
+**Seen three more times, and the firmware now clears the bus itself,
+2026-12-08 [measured].** Run 0061 (2026-10-26, 113 C bake hold), run 0066
+(2026-12-07, TS391SNL at 111 C) and the idle oven overnight on 2026-12-07
+to 08 all latched `sensor bus failure, 4 readings in a row`. In both runs the
+first failed read came within two seconds of a relay edge under load. Four
+misses should take one second at 4 Hz; the logs show 4.4 s and 5.8 s,
+because each failed read blocks for busio's own give-up, about 1.4 s (a
+4 194 303-iteration polling loop, two attempts, in CircuitPython 8.0.5's
+SAMD51 I2C driver). Nothing in the firmware tried to free the bus, and the
+overnight fault was still there in the morning.
+
+That 1.4 s is also why **ACKNOWLEDGE seemed dead** on the fault screen.
+The touchscreen is sampled once per main-loop pass and a press counts on
+its edge, so with every pass taking 1.4 s a normal tap was missed most of
+the time. A press that did land cleared the fault, and with the bus still
+held the same fault came back about 6 s later, looking unchanged.
+
+Measured on the bench with the elements' mains unplugged, firmware stopped:
+
+| | |
+|---|---|
+| 100 kHz reads, register 0x00, 0x02, 0x04 in a loop, 10 min | 361 027 cycles, **0 errors** (slowest 197 ms) |
+| the same with the relay coil toggled at 1 Hz, no load, 5 min | 179 685 cycles, 600 relay edges, **0 errors** |
+| a read stopped by hand 1 to 3 clocks into the data byte | the MCP9601 holds SDA low indefinitely; `busio.I2C()` then refuses the bus at once with `No pull up found` |
+| then 4 to 6 SCL clocks and a STOP | bus free, amplifier answers, reads 23 C |
+
+So the bus is solid on its own, and the relay coil alone does not upset it.
+What wedges it comes from outside: switching the element under load is the
+suspect for the in-run cases, and the overnight one had no relay activity.
+A transient coupling in through the probe is the likeliest common path. The
+probe sits beside elements that are at line potential, and a pin of the
+amplifier driven outside its rails can make it either drop a clock (and
+recover when clocked) or latch up (and need power removed, as on
+2026-12-02).
+
+The firmware (`Thermocouple` in *firmware/oven/hardware.py*,
+`hal.clear_bus` and `hal.BusRecovery`) now handles the first case. After a
+failed transfer it releases the bus, clocks SCL until SDA is free, makes a
+STOP, and rebuilds the bus and the driver. While the bus stays down it
+tries once a second, at microsecond cost, so the loop and the touchscreen
+stay responsive. It says on the console whether the line was still held or
+the amplifier simply did not answer. `STATUS` reports the bus state and the
+last outage. A fault that returns within 30 s of ACKNOWLEDGE now says so on
+the screen.
+
+The firmware cannot fix the second case. A latched-up amplifier needs its
+power removed, and the 5165 is powered from the PyPortal's 3.3 V rail.
+Powering it from a GPIO (it draws about 1.5 mA), or through a small load
+switch, would let the firmware power-cycle it as the last recovery step.
+
 ## Measured thermal behaviour
 
 Measured with the MCP9600 and the bare-bead probe; see *What changed from the

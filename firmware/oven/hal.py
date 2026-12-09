@@ -60,6 +60,127 @@ def mcp9601_status_faults(status):
     return faults
 
 
+# -- a wedged I2C bus --------------------------------------------------------
+#
+# An I2C target that loses count of the clock part-way through a byte keeps
+# driving SDA low, waiting for clocks that will never come: the controller
+# sees a bus someone else owns and will not start a transfer, so it never
+# sends them. Nothing times that out. The SAMD51's busio retries each
+# transfer and gives up after a polling loop of about 1.4 s, and the next
+# read finds the bus exactly as stuck. Only a power cycle used to end it.
+#
+# The standard cure (I2C specification UM10204, section 3.1.16) is to take
+# the pins away from the peripheral, clock SCL by hand until the target lets
+# go of SDA -- at most nine clocks finishes any byte it was sending -- and
+# then make a STOP. That is all clear_bus does. It is here, and not in
+# hardware.py, so that it runs under CPython against simulated pins.
+
+BUS_CLEAR_MAX_CLOCKS = 16
+
+
+def clear_bus(pins, max_clocks=BUS_CLEAR_MAX_CLOCKS):
+    """Release a bus a target is holding. Returns True if both lines are
+    high afterwards.
+
+    *pins* drives each line open-drain: ``scl(True)`` releases SCL and
+    ``scl(False)`` pulls it low, likewise ``sda``. ``read_scl()`` and
+    ``read_sda()`` return the level actually on the wire, and ``wait()``
+    holds for half a bit at a slow clock.
+
+    A target stretching the clock (SCL held low) cannot be clocked out of
+    it from here, so that ends at once with False rather than toggling a
+    line nobody can see move.
+    """
+    pins.sda(True)
+    pins.scl(True)
+    pins.wait()
+    if not pins.read_scl():
+        return False
+    clocks = 0
+    while not pins.read_sda() and clocks < max_clocks:
+        pins.scl(False)
+        pins.wait()
+        pins.scl(True)
+        pins.wait()
+        clocks += 1
+    # STOP: SDA rising while SCL is high. Pull SDA low first so there is an
+    # edge to make; a target still mid-byte would see a START here, which is
+    # harmless, and the STOP after it resets it.
+    pins.scl(False)
+    pins.wait()
+    pins.sda(False)
+    pins.wait()
+    pins.scl(True)
+    pins.wait()
+    pins.sda(True)
+    pins.wait()
+    return bool(pins.read_scl() and pins.read_sda())
+
+
+class BusRecovery(object):
+    """When to try bringing a failed sensor bus back, and what to say.
+
+    The sensor calls :meth:`lost` when a transfer fails, :meth:`due` before
+    each attempt, :meth:`failed` when one does not work and
+    :meth:`recovered` when one does. Attempts are spaced by *interval_s*:
+    each costs a few milliseconds when the bus is free, and a control step
+    has to stay well inside its 250 ms.
+
+    It also keeps the numbers the console reports, because a bus failure
+    that leaves no trace except "sensor bus failure" on the fault screen is
+    how this went undiagnosed for two months.
+    """
+
+    def __init__(self, interval_s=1.0):
+        self.interval_s = interval_s
+        self.down_since = None
+        self.cause = None
+        self.attempts = 0
+        self.episodes = 0
+        self.last_cause = None
+        self.last_outage_s = None
+        self._next = None
+
+    @property
+    def down(self):
+        return self.down_since is not None
+
+    def lost(self, now, cause):
+        if self.down_since is None:
+            self.down_since = now
+            self.cause = cause
+            self.attempts = 0
+            self.episodes += 1
+        self._next = now                  # the first attempt is immediate
+
+    def due(self, now):
+        return self.down and now >= self._next
+
+    def failed(self, now):
+        self.attempts += 1
+        self._next = now + self.interval_s
+
+    def recovered(self, now):
+        """Returns the outage in seconds."""
+        self.attempts += 1
+        outage = now - self.down_since if self.down_since is not None else 0.0
+        self.last_cause = self.cause
+        self.last_outage_s = outage
+        self.down_since = None
+        self.cause = None
+        return outage
+
+    def describe(self, now):
+        """One line for the console's STATUS."""
+        if self.down:
+            return ("down %.0f s, %d attempts, cause %s"
+                    % (now - self.down_since, self.attempts, self.cause))
+        if not self.episodes:
+            return "ok, no bus failures since boot"
+        return ("ok, %d bus failure(s) since boot, last %s, out %.1f s"
+                % (self.episodes, self.last_cause, self.last_outage_s or 0.0))
+
+
 def describe_faults(faults):
     """Human-readable list of the fault bits set in *faults*."""
     if not faults:

@@ -301,6 +301,10 @@ def _measured_runs():
         for line in lines[1:]:
             d = dict(zip(head, line.strip().split(",")))
             if "actual_c" in d:
+                # A blind step, the sensor bus down, carries no
+                # temperature (runs 0061 and 0066 end on several).
+                if not d["actual_c"]:
+                    continue
                 rows.append((float(d["elapsed_s"]), float(d["actual_c"]),
                              d["relay"] == "1"))
             elif d.get("t_s") and d.get("hot_c"):
@@ -315,7 +319,9 @@ def test_the_stall_and_frozen_guards_pass_every_measured_run():
     10 s to reach the probe at all. Shortening either one further must
     first survive what the oven actually did."""
     runs = _measured_runs()
-    assert len(runs) >= 10 and all(len(r) > 100 for _, r in runs)
+    # Run 0066 is the shortest on record: 86 readings before its sensor
+    # bus failed at 95 s.
+    assert len(runs) >= 10 and all(len(r) > 80 for _, r in runs)
     for name, rows in runs:
         # Only the two guards under test: the logs are not all at the
         # control cadence, and nothing here is about rate or run length.

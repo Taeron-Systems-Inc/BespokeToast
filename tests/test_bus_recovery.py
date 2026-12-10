@@ -115,28 +115,28 @@ def bus_dead(sensor):
 def test_a_fault_that_returns_right_after_acknowledge_says_so(rig):
     app, clock, _, sensor, _, _ = rig
     bus_dead(sensor)
-    run_for(app, clock, 2.0)
+    run_for(app, clock, 6.0)
     assert app.state == STATE_FAULT
     first = app.fault.message
     assert "again" not in first
 
     app.acknowledge_fault()
     assert app.state == STATE_IDLE
-    run_for(app, clock, 2.0)
+    run_for(app, clock, 6.0)
     assert app.state == STATE_FAULT
     assert app.fault.message.startswith(first)
-    assert "again, 1 s after acknowledge" in app.fault.message
+    assert "again, 5 s after acknowledge" in app.fault.message
 
 
 def test_a_fault_long_after_acknowledge_is_reported_plainly(rig):
     app, clock, _, sensor, _, _ = rig
     bus_dead(sensor)
-    run_for(app, clock, 2.0)
+    run_for(app, clock, 6.0)
     app.acknowledge_fault()
     sensor.temp, sensor.faults = 25.0, hal.FAULT_NONE
     run_for(app, clock, 120.0)
     assert app.state == STATE_IDLE
     bus_dead(sensor)
-    run_for(app, clock, 2.0)
+    run_for(app, clock, 6.0)
     assert app.state == STATE_FAULT
     assert "again" not in app.fault.message

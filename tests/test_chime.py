@@ -402,7 +402,7 @@ def test_every_sound_event_is_announced_with_the_relay_already_open():
     run(app, clock, 2.0)
     assert relay.is_on()
     sensor.faults = hal.FAULT_BUS
-    run(app, clock, 2.0)
+    run(app, clock, 6.0)
     assert (Event.FAULTED, False) in seen
 
     # A preheat that gives up: warming, but too slowly to arrive in time.

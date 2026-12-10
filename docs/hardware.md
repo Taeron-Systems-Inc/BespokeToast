@@ -200,8 +200,8 @@ What catches a broken probe is what it does to the readings, which is
 measured and which no amount of VSENSE noise can fake:
 
 * a disconnected probe put **27%** of its readings outside the plausible
-  band, and the miss budget — eight in sixty seconds — turns that into a
-  trip in about eight seconds;
+  band, and the miss budget — twenty in sixty seconds since 2026-12-08,
+  eight before — turns that into a trip in about twenty seconds;
 * its excursions reach 1359 °C, far above the 260 °C over-temperature limit,
   which trips at once;
 * the stall and frozen guards catch a probe reading a steady room
@@ -315,6 +315,12 @@ stay responsive. It says on the console whether the line was still held or
 the amplifier simply did not answer. `STATUS` reports the bus state and the
 last outage. A fault that returns within 30 s of ACKNOWLEDGE now says so on
 the screen.
+
+The supervisor's limit on missed readings went from three in a row
+(0.75 s, shorter than one failed read) to **5 s blind**, and the budget
+from eight to twenty misses a minute so that one whole outage fits inside
+it. Every missed step still opens the relay, so a blind oven only cools;
+the cost is quality, about 2 C at 0.4 C/s with the door shut.
 
 The firmware cannot fix the second case. A latched-up amplifier needs its
 power removed, and the 5165 is powered from the PyPortal's 3.3 V rail.

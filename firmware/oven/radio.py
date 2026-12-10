@@ -107,17 +107,22 @@ class Radio(object):
         deadline = time.monotonic() + wait_s
         seconds = None
         last = None
-        while time.monotonic() < deadline:
+        # Always asks at least once: wait_s=0 is one SPI call and no sleep,
+        # which is what the idle resync wants.
+        while True:
             try:
                 seconds = self._hardware().get_time()
                 if seconds:
                     break
             except Exception as e:
                 last = e
+            if time.monotonic() >= deadline:
+                break
             time.sleep(1.0)
         if not seconds:
-            self._warn("the radio never produced a time in %.0f s (%r)"
-                       % (wait_s, last))
+            if wait_s:
+                self._warn("the radio never produced a time in %.0f s (%r)"
+                           % (wait_s, last))
             return None
         if isinstance(seconds, (tuple, list)):
             seconds = seconds[0] if seconds else 0

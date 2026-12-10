@@ -198,6 +198,11 @@ class WebService(object):
         self.address = None
         self.bringup = None
         self.on_epoch = None
+        # The board's clock gains about 23 s an hour (no crystal; see
+        # oven/timesync.py). It is put back to the co-processor's NTP time
+        # while idle; this decides when and remembers how far off it was.
+        from oven import timesync
+        self.discipline = timesync.Discipline()
         self.status = None
         # When the association was last confirmed still to exist. See
         # _still_associated.
@@ -236,6 +241,7 @@ class WebService(object):
                 print("# web: the radio is no longer associated; rejoining")
                 self.stop()
                 return True
+            self._resync_clock()
             self.poll()
             return True
         if self.bringup is None:
@@ -337,6 +343,39 @@ class WebService(object):
         except Exception as e:
             print("# web: cannot ask the radio if it is associated (%r)" % e)
             return False
+
+    def _resync_clock(self):
+        """Put the RTC back to the co-processor's time, if it is due.
+
+        One SPI call, at most every timesync.RESYNC_INTERVAL_S, on the idle
+        path only -- the same rule as _still_associated, and for the same
+        reason. Not before the clock has been set at all: that is the
+        bring-up's job, and it waits for the co-processor's SNTP to be
+        ready, which this does not.
+        """
+        now = time.monotonic()
+        if self.radio is None or not clock_is_set() or \
+                not self.discipline.due(now):
+            return
+        true_epoch = self.radio.utc_now(wait_s=0)
+        if true_epoch is None:
+            self.discipline.failed(now)
+            return
+        board_epoch = now_epoch()
+        if board_epoch is None:
+            self.discipline.failed(now)
+            return
+        correction = self.discipline.observe(true_epoch, board_epoch, now)
+        if not correction:
+            return
+        try:
+            import rtc
+            rtc.RTC().datetime = time.localtime(board_epoch + correction)
+        except Exception as e:
+            print("# clock: could not correct the RTC (%r)" % (e,))
+            return
+        print("# clock: corrected by %+d s (%s)"
+              % (correction, self.discipline.describe()))
 
     def stop(self):
         # _retry_at is deliberately NOT cleared here: stop() is how a failed
@@ -1082,7 +1121,8 @@ def main():
         if epoch is not None:
             epoch -= int(round(app.elapsed))
         path = logs.begin(profile.name, VERSION, stamp,
-                          entered_at_s=app.elapsed, epoch=epoch)
+                          entered_at_s=app.elapsed, epoch=epoch,
+                          clock_ppm=web.discipline.ppm)
         logging_run[0] = path is not None
         last_log[0] = 0.0
         run_started_at[0] = hw.clock.monotonic()
@@ -1435,6 +1475,8 @@ def main():
             # so once, in a line that scrolls past; after that the only way
             # to find out whether the page is reachable was to try the page.
             print("# status network=%s" % (web.status or "not up"))
+            print("# status clock=%s, %s"
+                  % (now_iso() or "not set", web.discipline.describe()))
             # A bus failure used to leave nothing behind but the words on
             # the fault screen. The firmware before this one has no
             # recovery object, and this code.py may run on it.

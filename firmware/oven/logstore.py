@@ -53,8 +53,13 @@ class LogStore(object):
     # -- lifecycle ---------------------------------------------------------
 
     def begin(self, profile_name, version, started_at, limits=None,
-              entered_at_s=0.0, epoch=None):
-        """Open a log for a run. Returns the path, or None if unavailable."""
+              entered_at_s=0.0, epoch=None, clock_ppm=None):
+        """Open a log for a run. Returns the path, or None if unavailable.
+
+        *clock_ppm* is how fast the board's clock was last measured to run
+        against the network's (oven/timesync.py). elapsed_s is counted on
+        that clock, so a long run's rows drift from wall time by that much.
+        """
         if self._disabled:
             return None
         self.close()
@@ -89,7 +94,13 @@ class LogStore(object):
             # the run joined the curve warm, and a large value means the
             # oven was not given time to cool.
             self._file.write("# entered_at_s,%.1f\n" % entered_at_s)
-            if epoch is not None:
+            if clock_ppm is not None:
+                self._file.write("# board_clock_ppm,%+.0f\n" % clock_ppm)
+            if epoch is not None and clock_ppm is not None:
+                self._file.write("# wall clock of a row = started_at_epoch"
+                                 " + elapsed_s / (1 + board_clock_ppm / 1e6)"
+                                 "\n")
+            elif epoch is not None:
                 self._file.write("# wall clock of a row = "
                                  "started_at_epoch + elapsed_s\n")
             if limits:

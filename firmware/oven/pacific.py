@@ -1,20 +1,32 @@
 # SPDX-License-Identifier: MIT
-"""US Pacific time, because that is where this oven is read.
+"""British Columbia time, because that is where this oven is read.
 
 Logs are stored in UTC and always will be: it is the only stamp that is
 unambiguous, it sorts, and it does not repeat an hour every November. What
 a person reads should be the time they were standing there, so the
 conversion happens on the way out.
 
-CircuitPython has no timezone database, so the rule is written out. It is
-the US rule in force since 2007: forward on the second Sunday in March at
-02:00 local standard, back on the first Sunday in November at 01:00 local
-standard, which are 10:00 and 09:00 UTC. Congress has moved these dates
-before and may again; if it does, this is the file to change.
+CircuitPython has no timezone database, so the rule is written out.
+
+Until 2026 it was the US Pacific rule in force since 2007: forward on the
+second Sunday in March at 02:00 local standard, back on the first Sunday in
+November at 01:00 local standard, which are 10:00 and 09:00 UTC.
+
+British Columbia then stopped changing its clocks. It sprang forward on
+2026-03-08 for the last time and stayed there: from 2026-11-01, when the
+US fell back, BC kept UTC-7 all year. The province calls it Pacific Time,
+and tzdata 2026f has America/Vancouver at -07:00 from that date. This file
+followed the US rule after it and put every local stamp an hour behind the
+clocks in the room. The US rule still governs everything before the change,
+so old runs keep the times they were read at.
 """
 
 STANDARD_OFFSET_H = -8          # PST
 DAYLIGHT_OFFSET_H = -7          # PDT
+PERMANENT_OFFSET_H = -7         # PT, year round
+
+# 2026-11-01 09:00 UTC: the moment the US fell back and BC did not.
+PERMANENT_FROM = 1793523600
 
 
 def _days_from_civil(y, m, d):
@@ -79,6 +91,13 @@ def local_from_epoch(utc_seconds):
     """(date, time, zone) in Pacific for a plain epoch second."""
     if utc_seconds is None:
         return None
+    if utc_seconds >= PERMANENT_FROM:
+        shifted = utc_seconds + PERMANENT_OFFSET_H * 3600
+        y, mo, d = _civil_from_days(shifted // 86400)
+        rem = shifted % 86400
+        return ("%04d-%02d-%02d" % (y, mo, d),
+                "%02d:%02d:%02d" % (rem // 3600, rem % 3600 // 60, rem % 60),
+                "PT")
     year = _civil_from_days(utc_seconds // 86400)[0]
     daylight = is_daylight(utc_seconds, year)
     shifted = utc_seconds + (DAYLIGHT_OFFSET_H if daylight

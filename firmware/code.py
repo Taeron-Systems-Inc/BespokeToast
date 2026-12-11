@@ -30,7 +30,7 @@ from oven.ui import layout as L
 from oven.ui import theme as T
 from oven.ui.display import Display, preload
 
-VERSION = "v2.1"
+VERSION = "v2.2-dev"
 
 # Commands accepted on the serial console, one per line. This exists so a run
 # can be started and supervised from a host when nobody is standing at the
@@ -161,8 +161,10 @@ LIVENESS_INTERVAL_S = 60.0
 # How long to wait before trying the network again after a bring-up fails.
 # Not zero: a failed scan-and-join costs three join attempts of 10 s, and
 # retrying flat out would spend the idle loop on the radio. Not never, which
-# is what it used to be -- see the retry note in WebService.advance.
-RETRY_INTERVAL_S = 120.0
+# is what it used to be -- see the retry note in WebService.advance. Not
+# 120 s either: on 2026-12-10/11 most outages were one failed bring-up
+# followed by a good one, so the wait was most of the time offline.
+RETRY_INTERVAL_S = 30.0
 
 
 class WebService(object):

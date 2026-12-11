@@ -51,6 +51,21 @@ class Radio(object):
                 self._spi, self._pins[0], self._pins[1], self._pins[2])
         return self._esp
 
+    def fresh(self):
+        """The co-processor, hard-reset. For the start of every bring-up.
+
+        The first call constructs it, and constructing it resets it. Every
+        later call used to hand back the same object without a reset, so a
+        co-processor that had wedged after failed joins stayed wedged: on
+        2026-12-11 it answered "ESP32 not responding" to the next scan and
+        the oven sat offline for 8 minutes with the access point at
+        -43 dBm. A reset costs 0.75 s and puts it back to its boot state.
+        """
+        if self._esp is None:
+            return self._hardware()
+        self._esp.reset()
+        return self._esp
+
     def scan(self):
         """(ssid, rssi) for everything in range. Empty on failure."""
         try:

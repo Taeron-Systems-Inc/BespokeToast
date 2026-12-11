@@ -49,6 +49,10 @@ SCAN_TIMEOUT_S = 20.0
 JOIN_TIMEOUT_S = 10.0
 JOIN_ATTEMPTS = 3
 CLOCK_TIMEOUT_S = 20.0
+# What the oven calls itself to DHCP, so the router lists it as "reflow"
+# rather than the co-processor's default "arduino-xxxx". nina-fw before
+# 1.7.4 accepts the command but does not use the name.
+HOSTNAME = "reflow"
 
 
 class Bringup(object):
@@ -78,6 +82,10 @@ class Bringup(object):
         self._pending_addr = False
         self._pending_dns = False
         self._addr_done = False
+        # Before the first passphrase: the name goes out with DHCP.
+        self._pending_hostname = True
+        self._rescans = 0
+        self._pending_rescan = False
 
     @property
     def finished(self):
@@ -132,19 +140,36 @@ class Bringup(object):
         # Constructing the ESP object resets the co-processor. It is the one
         # step here that genuinely blocks, and it is short. The scan it
         # starts is a separate command, so it waits for the next pass.
-        self._esp = self.radio._hardware()
+        # A fresh co-processor every time, not just the first time. See
+        # Radio.fresh; a fake radio without it gets the old behaviour.
+        fresh = getattr(self.radio, "fresh", None)
+        self._esp = fresh() if fresh else self.radio._hardware()
         self._esp.start_scan_networks()
         self._deadline = self._now() + SCAN_TIMEOUT_S
         self.state = SCANNING
         return self.state
 
     def _scan(self):
+        if self._pending_rescan:
+            self._pending_rescan = False
+            self._esp.start_scan_networks()
+            return self.state
         found = self._esp.get_scan_networks()
         if found:
             seen = [(_ssid(ap["ssid"]), ap["rssi"]) for ap in found]
             self.network = netconfig.choose(self.networks, seen)
             if self.network is None:
-                return self._fail("none of the known networks are in range")
+                # Not proof the network is gone. On 2026-12-11 this said
+                # "none of the known networks are in range" five seconds
+                # before a scan saw Voxelis at -43 dBm: a scan straight
+                # after a reset can come back short. Scan again until the
+                # deadline, and only then give up.
+                if self._now() < self._deadline:
+                    self._rescans += 1
+                    self._pending_rescan = True
+                    return self.state
+                return self._fail("none of the known networks are in range "
+                                  "(%d scans)" % (self._rescans + 1))
             if self.network.static and not self._addr_done:
                 self._pending_addr = True
             else:
@@ -199,7 +224,18 @@ class Bringup(object):
         self._pending_join = True
         return self.state
 
+    def _set_hostname(self):
+        """Name the oven for DHCP. One command; optional."""
+        try:
+            self._esp.set_hostname(HOSTNAME)
+        except Exception as e:
+            print("# radio: hostname refused (%r)" % (e,))
+        return self.state
+
     def _join(self):
+        if self._pending_hostname:
+            self._pending_hostname = False
+            return self._set_hostname()
         if self._pending_addr:
             self._pending_addr = False
             return self._apply_address()

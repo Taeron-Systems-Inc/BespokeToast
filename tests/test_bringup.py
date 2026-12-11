@@ -360,3 +360,113 @@ def test_a_network_without_an_address_sets_nothing():
     assert b.state == READY
     assert esp.ip_config is None
     assert "set_ip" not in esp.commands
+
+
+# -- rejoining after a drop (2026-12-11) -------------------------------------
+
+class NamingESP(FakeESP):
+    """A co-processor that knows set_hostname, and can be reset."""
+
+    def __init__(self, **kw):
+        FakeESP.__init__(self, **kw)
+        self.hostnames = []
+        self.resets = 0
+
+    def set_hostname(self, name):
+        self.commands.append("hostname")
+        self.hostnames.append(name)
+
+    def reset(self):
+        self.resets += 1
+
+
+class ResettingRadio(FakeRadio):
+    """Radio.fresh: constructs on first use, resets on every use after."""
+
+    def __init__(self, esp):
+        FakeRadio.__init__(self, esp)
+        self.made = False
+
+    def fresh(self):
+        if self.made:
+            self.esp.reset()
+        self.made = True
+        return self.esp
+
+
+def test_the_hostname_goes_out_before_the_passphrase():
+    clock = Clock()
+    esp = NamingESP()
+    b = Bringup(networks(), FakeRadio(esp), monotonic=clock)
+    drive(b, clock)
+    assert b.state == READY
+    assert esp.hostnames == ["reflow"]
+    assert esp.commands.index("hostname") < esp.commands.index("passphrase")
+
+
+def test_a_co_processor_without_hostname_still_joins():
+    clock = Clock()
+    b = Bringup(networks(), FakeRadio(FakeESP()), monotonic=clock)
+    drive(b, clock)
+    assert b.state == READY
+
+
+def test_every_bringup_after_the_first_resets_the_co_processor():
+    clock = Clock()
+    esp = NamingESP()
+    radio = ResettingRadio(esp)
+    for expected in (0, 1, 2):
+        b = Bringup(networks(), radio, monotonic=clock)
+        drive(b, clock)
+        assert b.state == READY
+        assert esp.resets == expected
+
+
+class ShortScanESP(NamingESP):
+    """The first scans come back without the network that is there."""
+
+    def __init__(self, short_scans=2, **kw):
+        NamingESP.__init__(self, **kw)
+        self.short_scans = short_scans
+        self.starts = 0
+
+    def start_scan_networks(self):
+        NamingESP.start_scan_networks(self)
+        self.starts += 1
+
+    def get_scan_networks(self):
+        found = NamingESP.get_scan_networks(self)
+        if found and self.starts <= self.short_scans:
+            return [{"ssid": b"Hellas", "rssi": -51}]
+        return found
+
+
+def test_a_short_scan_is_scanned_again_not_reported_as_out_of_range():
+    clock = Clock()
+    esp = ShortScanESP(short_scans=2, scan_after=1)
+    b = Bringup(networks(), FakeRadio(esp), monotonic=clock)
+    drive(b, clock)
+    assert b.state == READY
+    assert esp.starts == 3
+
+
+def test_a_network_that_is_really_gone_still_fails_at_the_deadline():
+    clock = Clock()
+    esp = ShortScanESP(short_scans=10 ** 6, scan_after=1)
+    b = Bringup(networks(), FakeRadio(esp), monotonic=clock)
+    drive(b, clock, limit=2000)
+    assert b.state == FAILED
+    assert "none of the known networks" in b.detail
+    assert clock() >= 1000.0 + bringup.SCAN_TIMEOUT_S
+
+
+def test_rescanning_still_does_one_command_per_step():
+    clock = Clock()
+    esp = ShortScanESP(short_scans=3, scan_after=1)
+    b = Bringup(networks(), FakeRadio(esp), monotonic=clock)
+    while not b.finished:
+        before = len(esp.commands)
+        b.step()
+        clock.advance(0.25)
+        assert len(esp.commands) - before <= 1, esp.commands[before:]
+    assert b.state == READY

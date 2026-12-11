@@ -189,6 +189,7 @@ docs/        Hardware, network, control loop, profiles, build, validation.
 | `v1` | the oven's state as found, before the rewrite |
 | `v2.0` | this firmware: pre-charge, predictive tracking, supervisor, run logging. The firmware reports the same name on the splash and in every run log header |
 | `v2.1` | v2.0 plus profile versions, end-of-run sounds, the profiles page and desiccant bakes, sensor bus recovery, a 5 s limit on missed readings, clock resync from the Wi-Fi chip and BC permanent time. The `oven/` package is frozen into the CircuitPython image, so the GitHub release carries the exact `.uf2` |
+| `v2.2` | v2.1 plus nina-fw 1.7.7 on the Wi-Fi chip (flashed separately, not part of the image), the hostname `reflow` (reflow.lan), and a Wi-Fi rejoin that resets the chip and rescans, retrying every 30 s instead of every 2 min |
 
 A tag records the source. The image and `code.py` that were tested together
 are kept outside the repository, because a `.uf2` is a build artefact; see
